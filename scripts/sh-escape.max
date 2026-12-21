@@ -1,0 +1,11 @@
+# The most `# shellcheck disable` lines each shell script may have, read
+# by scripts/check_shell.py in the `types` job (sh-escape, std5 coding
+# standard R12). One `path count` line each. A script not listed may have
+# none: max 0 in new code. A count only falls: when a script has fewer,
+# lower its line.
+#
+# The copied scripts are counted as a ratchet. mw-env.sh, copied byte for
+# byte from tehas-industry at tag v2.2.0-beta.4 (SOURCE.md), switches
+# SC1090 and SC1091 off three times for files it sources by a computed
+# path, as tehas-industry counts it too.
+skills/millwright/scripts/mw-env.sh 3

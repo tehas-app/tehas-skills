@@ -13,8 +13,9 @@ leaving out `.git`, and fails, naming each fault as `path:line: what`, when:
    definition `[label]: target`, names a file or folder that is not
    there. A link with a scheme (`https:`, `mailto:`) or to an anchor of
    the same page (`#part`) is not a file and is left alone. A target that
-   starts with `/` is read from DIR, as GitHub reads it. Text in code
-   spans and fenced code blocks is no link.
+   starts with `/` is read from DIR, as GitHub reads it. A link that
+   leaves DIR (`../../elsewhere.md`) is a fault, even when the file is
+   there. Text in code spans and fenced code blocks is no link.
 2. a `SKILL.md` does not open with a front matter (a `---` line, then
    `key: value` lines, then a `---` line) that gives `name` and
    `description`, each with a value.
@@ -23,7 +24,9 @@ leaving out `.git`, and fails, naming each fault as `path:line: what`, when:
    no blanks, wildcards or `<placeholders>`, and either it starts with
    `../` or its first folder is a folder beside the `SKILL.md`. So
    `references/setup.md` and `../millwright/SKILL.md` are checked, and a
-   path into another repository (`crates/...`, `.github/`) is not.
+   path into another repository (`crates/...`, `.github/`) is not. A
+   named file that leaves DIR is a fault. The front matter is no prose:
+   its code spans name no file.
 
 Exit status: 0 when nothing is wrong, 1 with faults, 2 when DIR is no
 folder.
@@ -122,11 +125,15 @@ def link_file(target: str) -> str | None:
     return urllib.parse.unquote(path) or None
 
 
-def resolve(root: str, page: str, path: str) -> str:
-    """Where a path written in the page at `page` points, on disk."""
+def resolve(root: str, page: str, path: str) -> str | None:
+    """Where a path written in the page at `page` points, on disk, or None
+    when it leaves root."""
+    top = os.path.normpath(os.path.abspath(root))
     if path.startswith("/"):
-        return os.path.normpath(os.path.join(root, path.lstrip("/")))
-    return os.path.normpath(os.path.join(root, os.path.dirname(page), path))
+        where = os.path.normpath(os.path.join(top, path.lstrip("/")))
+    else:
+        where = os.path.normpath(os.path.join(top, os.path.dirname(page), path))
+    return where if os.path.commonpath([top, where]) == top else None
 
 
 def exists(where: str, path: str) -> bool:
@@ -180,7 +187,10 @@ def check_skill(root: str, page: str, text: str, tally: Tally) -> list[Fault]:
         for span in code_spans(line):
             if named_file(span, skill_dir):
                 tally.named += 1
-                if not exists(resolve(root, page, span), span):
+                where = resolve(root, page, span)
+                if where is None:
+                    faults.append(Fault(page, number, f"names `{span}`, which leaves the repository"))
+                elif not exists(where, span):
                     faults.append(Fault(page, number, f"names `{span}`, which is not here"))
     return faults
 
@@ -196,7 +206,10 @@ def check_page(root: str, page: str, tally: Tally) -> list[Fault]:
             if path is None:
                 continue
             tally.links += 1
-            if not exists(resolve(root, page, path), path):
+            where = resolve(root, page, path)
+            if where is None:
+                faults.append(Fault(page, number, f"links to {target}, which leaves the repository"))
+            elif not exists(where, path):
                 faults.append(Fault(page, number, f"links to {target}, which is not here"))
     if os.path.basename(page) == "SKILL.md":
         faults.extend(check_skill(root, page, text, tally))

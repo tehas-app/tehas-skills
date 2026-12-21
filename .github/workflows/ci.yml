@@ -1,5 +1,5 @@
-# The checks of every pull request: `types` and `docs` (AGENTS.md).
-# No secret is used.
+# The checks of every pull request: `types`, `docs` and `compat`
+# (AGENTS.md). No secret is used: CI reads only public releases.
 name: ci
 
 on:
@@ -48,3 +48,40 @@ jobs:
         run: python scripts/check_source.py
       - name: compat.toml keeps its rules
         run: python scripts/check_compat.py
+
+  # The tags of compat.toml's `tested` lists, one leg each in `compat`.
+  compat-tags:
+    runs-on: ubuntu-24.04
+    outputs:
+      tags: ${{ steps.tags.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - id: tags
+        run: echo "tags=$(python scripts/check_compat.py --matrix)" >> "$GITHUB_OUTPUT"
+
+  # The skills against each released core they are tested with: the
+  # release is downloaded from GitHub and checked by its sha256 and its
+  # minisig before anything of it runs (scripts/compat-leg.sh).
+  compat:
+    needs: compat-tags
+    if: needs.compat-tags.outputs.tags != '[]'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ${{ fromJSON(needs.compat-tags.outputs.tags) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install minisign
+        run: sudo apt-get update -q && sudo apt-get install -y -q minisign
+      - name: The leg of ${{ matrix.core.repo }} ${{ matrix.core.tag }}
+        env:
+          CORE_REPO: ${{ matrix.core.repo }}
+          CORE_TAG: ${{ matrix.core.tag }}
+        run: scripts/compat-leg.sh "$CORE_REPO" "$CORE_TAG" "$RUNNER_TEMP/compat"

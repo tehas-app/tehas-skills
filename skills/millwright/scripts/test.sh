@@ -1,0 +1,712 @@
+#!/usr/bin/env bash
+# Tests the parts of the millwright scripts that need no factory: settings
+# loading, reserved issues, traits and the memory, with industry-millwright,
+# industry-workshop and industry-mcp stubbed.
+# The factory verbs themselves are industry-millwright's, with Rust tests
+# (crates/millwright/tests/it/factory.rs), and so are all of the memory's verbs,
+# run through the mw-mem shim (crates/millwright/tests/it/mem.rs), the industry
+# sweep (tests/it/industry.rs) and pseudonym (tests/it/pseudonym.rs): the binary
+# is built here first, and the
+# cases that run them run it. Uses a scratch home; touches nothing else but
+# the build.
+#
+# Usage: skills/millwright/scripts/test.sh
+#        INDUSTRY_MILLWRIGHT=<binary> skills/millwright/scripts/test.sh
+#        runs that industry-millwright and builds nothing (the gate's way).
+# Exit: 0 every case passed, 1 a case failed.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+root=$(cd "$here/../../.." && pwd)
+# The gate names the binary its tests built: a build of the crate alone
+# resolves other features and compiles it again.
+mwbin=${INDUSTRY_MILLWRIGHT:-}
+if [ -z "$mwbin" ]; then
+  cargo build -q --manifest-path "$root/Cargo.toml" -p millwright --bin industry-millwright || exit 1
+  mwbin=${CARGO_TARGET_DIR:-$root/target}/debug/industry-millwright
+fi
+if [ ! -x "$mwbin" ]; then
+  echo "FAIL  no industry-millwright at $mwbin: cargo build -p millwright, or set INDUSTRY_MILLWRIGHT"
+  exit 1
+fi
+mkdir -p "$tmp/real"
+ln -s "$(realpath "$mwbin")" "$tmp/real/industry-millwright"
+# The stubs below hand mem to it, so mw-mem's verbs still run.
+export PATH="$tmp/real:$PATH" TEST_MILLWRIGHT_BIN=$tmp/real/industry-millwright
+# A millwright's session runs the gate with its own MW_ settings set; no
+# case may read them.
+unset "${!MW_@}"
+export HOME=$tmp MW_MEMORY=$tmp/m.db
+fails=0
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: expected '$2', got '$3'"; fails=1; fi
+}
+
+"$here/mw-mem" init >/dev/null 2>&1
+check "no factory named exits 78" 78 $?
+MW_FACTORY=nope "$here/mw-mem" init >/dev/null 2>&1
+check "a missing settings file exits 78" 78 $?
+mkdir -p "$tmp/.config/millwright"
+printf 'MW_INDUSTRY=i1\nMW_FACTORY=f1\nMW_REPO=o/r\n' >"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" init >/dev/null 2>&1
+check "a missing setting exits 78" 78 $?
+printf 'MW_ADAPTER=nope\n' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" init >/dev/null 2>&1
+check "an unknown adapter exits 78" 78 $?
+sed -i 's/MW_ADAPTER=nope/MW_ADAPTER=tehas/' "$tmp/.config/millwright/f1.env"
+sed 's/f1/f2/' "$tmp/.config/millwright/f1.env" >"$tmp/.config/millwright/f2.env"
+sed 's/f1/f3/; s/i1/i2/' "$tmp/.config/millwright/f1.env" >"$tmp/.config/millwright/f3.env"
+
+export MW_FACTORY=f1
+m() { "$here/mw-mem" "$@"; }
+c1=$(m case add 12 cap-a "it's the host" "blocked by=9" "file:1")
+check "case add prints an id, quotes and all" 1 "$c1"
+m case add x cap-a c a >/dev/null 2>&1
+check "a non-number issue exits 64" 64 $?
+check "an open case is listed" 1 "$(m case open | grep -c ' 12 ')"
+m case outcome "$c1" shipped 34 "merged"
+check "an outcome closes the case" 0 "$(m case open | grep -c ' 12 ')"
+m case outcome 99 shipped >/dev/null 2>&1
+check "an outcome for no case fails" 1 $?
+c9=$(m case add 14 cap-a c a)
+err=$(m case outcome "$c9" shipped owner/repo#5 "note" 2>&1 >/dev/null)
+check "an outcome with a pr as owner/repo#5 exits 64" 64 $?
+check "its message names the pr slot as wanting an integer" 1 "$(grep -c "<pr .*> wants an integer, not 'owner/repo#5'" <<<"$err")"
+m case outcome "$c9" shipped 5 "note"
+check "the same outcome with pr 5 succeeds" 0 $?
+l1=$(m lesson add factory topic-f "rule f" "why f" "$c1")
+l2=$(m lesson add industry topic-i "rule i" "why i")
+m lesson add global topic-g "rule g" "why g" >/dev/null
+check "lesson seen names the lesson it counted" "seen #$l2 topic-i (now 2)" "$(m lesson seen "$l2")"
+check "lesson seen takes a topic" "seen #$l2 topic-i (now 3)" "$(m lesson seen topic-i)"
+m lesson seen no-such-topic >/dev/null 2>&1
+check "lesson seen of no lesson fails" 1 $?
+out=$(m recall cap-a)
+check "recall finds a lesson through its case" 1 "$(grep -c 'topic-f' <<<"$out")"
+check "recall shows how the action ended" 1 "$(grep -c 'blocked by=9 | shipped | 1' <<<"$out")"
+c2=$(m case add 13 cap-b:develop "c" "act-b")
+m case outcome "$c2" moot
+check "a bare cap recalls its cases with a step" 1 "$(m recall cap-b | grep -c 'issue 13')"
+check "a bare cap does not recall a longer cap" 0 "$(m recall cap | grep -c 'issue 1[23]')"
+# Recall by issue: every case of it on this factory, the closed one too, so a
+# pass sees a stop already recorded; case open would show only the pending.
+c3=$(m case add 12 cap-c "again" "act-c")
+out=$(m recall 12)
+check "recall of an issue lists each of its cases, pending or not" "#$c3 #$c1" \
+  "$(grep -o '^#[0-9]*' <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
+check "and no case of another issue or factory" 0 "$(MW_FACTORY=f2 m recall 12 | grep -c '^#')"
+m case outcome "$c3" moot
+out=$(MW_FACTORY=f2 m recall "" rule)
+check "a sibling factory sees the industry lesson" 1 "$(grep -c topic-i <<<"$out")"
+check "a sibling factory does not see the factory lesson" 0 "$(grep -c topic-f <<<"$out")"
+out=$(MW_FACTORY=f3 m recall "" rule)
+check "another industry sees only the global lesson" "topic-g" "$(grep -o 'topic-[a-z]' <<<"$out" | tr -d '\n')"
+check "export lists lessons seen twice" "topic-i" "$(m export 2 | grep -o 'topic-[a-z]')"
+m lesson set "$l1" retired tester "the fix merged" >/dev/null
+check "a retired lesson is not recalled" 0 "$(m recall cap-a | grep -c topic-f)"
+
+# Stale lessons, in a memory of their own so the ids and counts above and
+# below stay as they are.
+sm() { MW_MEMORY=$tmp/stale.db "$here/mw-mem" "$@"; }
+age() { sqlite3 "$tmp/stale.db" "update lessons set last_seen = strftime('%Y-%m-%dT%H:%M:%SZ','now','-$2 days') where id = $1"; }
+s_old=$(sm lesson add factory s-old "rule old" "why old")
+s_young=$(sm lesson add factory s-young "rule young" "why young")
+s_global=$(sm lesson add global s-global r w)
+s_ind=$(sm lesson add industry s-ind r w)
+s_trait=$(sm lesson add trait:lang=rust s-trait r w)
+s_other=$(MW_FACTORY=f2 sm lesson add factory s-other r w)
+s_gone=$(sm lesson add factory s-gone r w)
+s_adopted=$(sm lesson add factory s-adopted r w)
+sm lesson set "$s_gone" retired tester "the fix merged" >/dev/null
+sm lesson set "$s_adopted" adopted
+for id in "$s_old" "$s_global" "$s_ind" "$s_trait" "$s_other" "$s_gone" "$s_adopted"; do age "$id" 30; done
+age "$s_young" 3
+out=$(sm lesson stale 14)
+check "lesson stale lists an old factory lesson" 1 "$(grep -c "^#$s_old | .* | s-old | rule old | why old$" <<<"$out")"
+check "lesson stale leaves out a young lesson" 0 "$(grep -c s-young <<<"$out")"
+check "lesson stale leaves out other scopes" 0 "$(grep -cE 's-(global|ind|trait)' <<<"$out")"
+check "lesson stale leaves out another factory's lesson" 0 "$(grep -c s-other <<<"$out")"
+check "lesson stale leaves out a retired lesson" 0 "$(grep -c s-gone <<<"$out")"
+check "lesson stale lists an old adopted lesson" 1 "$(grep -c s-adopted <<<"$out")"
+sm lesson keep "$s_old"
+check "a kept lesson is not listed again until it ages" 0 "$(sm lesson stale 14 | grep -c s-old)"
+sqlite3 "$tmp/stale.db" "update lessons set reviewed_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 days') where id = $s_old"
+check "a lesson kept long ago is listed again" 1 "$(sm lesson stale 14 | grep -c s-old)"
+sm lesson keep "$s_other" 2>/dev/null
+check "lesson keep refuses another factory's lesson" 1 $?
+sm lesson keep "$s_global" 2>/dev/null
+check "lesson keep refuses a lesson of another scope" 1 $?
+check "a refused lesson stays unreviewed" 0 "$(sqlite3 "$tmp/stale.db" "select count(*) from lessons where id in ($s_other, $s_global) and reviewed_at is not null")"
+sm lesson stale soon 2>/dev/null
+check "lesson stale takes a number of days" 64 $?
+sm lesson keep soon 2>/dev/null
+check "lesson keep takes a number" 64 $?
+sm lesson stale >/dev/null 2>&1
+check "lesson stale needs its days" 64 $?
+# At most 20, oldest first: crates/millwright/tests/it/mem.rs, where the
+# 22 lessons it takes cost no process each.
+check "the usage text still names every command" 1 "$(m nosuch 2>&1 | grep -c 'lesson keep')"
+check "the usage text names the last command too" 1 "$(m nosuch 2>&1 | grep -c '^  export')"
+
+# Lessons written under a setting (#410), in a memory of their own.
+gm() { MW_MEMORY=$tmp/setting.db "$here/mw-mem" "$@"; }
+g_off=$(MW_REACH=ssh gm lesson add --under MW_REACH --source local.env:MW_REACH \
+  factory reach-first "read the decisions over SSH" "the reach is ssh")
+check "a lesson under a setting records the value now" "MW_REACH=ssh|local.env:MW_REACH" \
+  "$(sqlite3 "$tmp/setting.db" "select setting || '|' || source from lessons where id = $g_off")"
+out=$(MW_REACH=ssh gm recall "" decisions)
+check "a lesson written under reach=ssh is recalled while the reach is ssh" 1 "$(grep -c reach-first <<<"$out")"
+check "recall names the value and where it was read" 1 "$(grep -cx 'MW_REACH=ssh (the environment)' <<<"$out")"
+out=$(MW_REACH=mcp gm recall "" decisions)
+check "a lesson written under reach=ssh is not recalled once the reach is mcp" 0 "$(grep -c reach-first <<<"$out")"
+check "recall says the reach it read" 1 "$(grep -cx 'MW_REACH=mcp (the environment)' <<<"$out")"
+check "an unset reach reads as ssh" 1 "$(unset MW_REACH; gm recall "" decisions | grep -cx 'MW_REACH=ssh (unset, so ssh)')"
+check "nor is it exported once the reach is mcp" 0 "$(MW_REACH=mcp gm export 1 | grep -c reach-first)"
+check "lesson stale lists it once the reach is mcp, young as it is" 1 \
+  "$(MW_REACH=mcp gm lesson stale 14 | grep -c "^#$g_off | .* | the reach is ssh | written under MW_REACH=ssh, now MW_REACH=mcp$")"
+check "but not while the reach is still ssh" 0 "$(MW_REACH=ssh gm lesson stale 14 | grep -c reach-first)"
+MW_REACH=mcp gm lesson add factory reach-rule "treat MW_REACH as ssh regardless of the exported value" "the bot labels" >/dev/null 2>&1
+check "a lesson that names MW_REACH without a source is refused" 64 $?
+MW_REACH=mcp gm lesson add factory reach-rule "read it" "TEHAS_MILLWRIGHT_EPICS was set" >/dev/null 2>&1
+check "a lesson that names TEHAS_MILLWRIGHT_EPICS without a source is refused" 64 $?
+MW_REACH=mcp gm lesson add --source observed factory reach-rule "treat MW_REACH as ssh" "the bot labels" >/dev/null 2>&1
+check "behaviour is not a source for a setting" 64 $?
+MW_REACH=mcp gm lesson add --under MW_REACH factory reach-rule "read over MCP" "on" >/dev/null 2>&1
+check "a lesson under a setting needs a source" 64 $?
+gm lesson add --under MW_NOSUCH --source a.env:X factory t r w >/dev/null 2>&1
+check "--under takes only a setting it can check" 64 $?
+gm lesson add --source "no colon" factory t r w >/dev/null 2>&1
+check "a malformed source is refused" 64 $?
+check "nothing refused was stored" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from lessons")"
+g_read=$(MW_REACH=mcp gm lesson add --source local.env:MW_REACH factory reach-read \
+  "read the reach from MW_REACH" "the chat sets it")
+check "a lesson that names a setting with a settings read is stored" 1 "$([ -n "$g_read" ] && echo 1)"
+g_obs=$(gm lesson add --source observed factory t-obs r w)
+check "observed is a source for a lesson that names no setting" observed \
+  "$(sqlite3 "$tmp/setting.db" "select source from lessons where id = $g_obs")"
+# An older lesson like the one that once kept a setting's value wrong: it
+# names the setting and has no source, in a scope one factory does not own.
+sqlite3 "$tmp/setting.db" "insert into lessons (at, scope, industry, topic, rule, why, last_seen)
+  values (strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'industry', 'i1', 'feed-old',
+    'treat MW_REACH as ssh regardless of the exported value', 'the bot labels',
+    strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
+out=$(MW_REACH=mcp gm lesson stale 14)
+check "lesson stale flags a lesson that names a setting with no source" 1 \
+  "$(grep -c '| feed-old | .* | names a setting with no source$' <<<"$out")"
+check "but not one with a source" 0 "$(grep -c reach-read <<<"$out")"
+old_id=$(sqlite3 "$tmp/setting.db" "select id from lessons where topic = 'feed-old'")
+gm lesson set "$old_id" retired >/dev/null 2>&1
+check "retiring needs who and the evidence" 64 $?
+check "retiring prints who" "retired #$old_id by tester" \
+  "$(gm lesson set "$old_id" retired tester "read as off from the bot's labels")"
+check "the retirement is kept on the lesson" "retired|tester|1" \
+  "$(sqlite3 "$tmp/setting.db" "select status || '|' || retired_by || '|' || (retired_at is not null) from lessons where id = $old_id")"
+check "and logged as an act" "lesson-retired|#$old_id by tester: read as off from the bot's labels" \
+  "$(sqlite3 "$tmp/setting.db" "select verb || '|' || detail from actions where issue = 0")"
+gm lesson set 999 retired tester why >/dev/null 2>&1
+check "retiring no lesson fails" 1 $?
+check "and logs nothing" 1 "$(sqlite3 "$tmp/setting.db" "select count(*) from actions")"
+out=$(m act 12 label "tehas:ready") && m observe eras "x"
+check "act prints the row it recorded, verb and detail" 1 "$(grep -cE '^acted [0-9T:-]+Z #12 label tehas:ready$' <<<"$out")"
+# The asks read each ask's issue on GitHub before they print, so their cases
+# run against a fake GitHub in crates/millwright/tests/it/mem.rs.
+# Three: the act, the observation and the lesson retired above.
+check "act and observe write rows" 3 "$(sqlite3 "$MW_MEMORY" 'select (select count(*) from actions) + (select count(*) from observations)')"
+check "the memory holds the options column" 1 \
+  "$(sqlite3 "$MW_MEMORY" "select count(*) from pragma_table_info('asks') where name = 'options'")"
+
+# Holds on the line: one industry's factories read and lift the same rows.
+hfree() { m hold free "$@" >/dev/null 2>&1; echo $?; }
+check "with no hold an issue is free" 0 "$(hfree 21)"
+h1=$(m hold add all alice "tehas#1288 merged" "the sweep runs; ready nothing")
+check "hold add prints an id" 1 "$h1"
+check "a hold on all is listed in this factory" "$h1	all	-	-	alice	tehas#1288 merged	the sweep runs; ready nothing" \
+  "$(m hold list | cut -f1,3-)"
+check "and in the industry's other factory" 1 "$(MW_FACTORY=f2 m hold list | grep -c "^$h1	")"
+check "not in another industry" 0 "$(MW_FACTORY=f3 m hold list | grep -c .)"
+check "a hold on all holds every issue" 2 "$(hfree 21)"
+check "of the other factory too" 2 "$(MW_FACTORY=f2 hfree 21)"
+check "and prints the hold" 1 "$(m hold free 21 | grep -c "alice")"
+MW_FACTORY=f3 m hold lift "$h1" bob >/dev/null 2>&1
+check "another industry cannot lift it" 1 $?
+MW_FACTORY=f2 m hold lift "$h1" "tehas#1288 merged"
+check "a lift from another factory frees this one" 0 "$(hfree 21)"
+check "a lifted hold is not listed" 0 "$(m hold list all | grep -c .)"
+check "the lift keeps who lifted it" "tehas#1288 merged" \
+  "$(sqlite3 "$MW_MEMORY" "select lifted_by from holds where id = $h1")"
+m hold lift "$h1" bob >/dev/null 2>&1
+check "a hold is lifted once" 1 $?
+h2=$(MW_FACTORY=f2 m hold add factory:f1 alice "alice says" "hand build")
+check "a hold on another factory holds it" 2 "$(hfree 21)"
+check "and not the factory that set it" 0 "$(MW_FACTORY=f2 hfree 21)"
+check "list all shows it from the other factory" 1 "$(MW_FACTORY=f2 m hold list all | grep -c "	factory	f1	")"
+m hold lift "$h2" alice
+h3=$(m hold add issues:12,34 alice "alice says" "leave these")
+check "an issue hold holds its issue" 2 "$(hfree 34)"
+check "and not a number it only contains" 0 "$(hfree 3)"
+check "nor another issue" 0 "$(hfree 21)"
+check "nor that issue in another factory" 0 "$(MW_FACTORY=f2 hfree 12)"
+check "the list names its issues" "issues	f1	12,34" "$(m hold list | cut -f3-5)"
+m hold lift "$h3" alice
+h4=$(m hold add factory alice "alice says" "this factory")
+check "factory alone is this factory" "factory	f1" "$(m hold list | cut -f3-4)"
+m hold lift "$h4" alice
+check "a mistyped factory is refused" 64 "$(m hold add factory:f9 alice x y >/dev/null 2>&1; echo $?)"
+check "an unknown scope is refused" 64 "$(m hold add some alice x y >/dev/null 2>&1; echo $?)"
+check "an issue list with a gap is refused" 64 "$(m hold add issues:1,,2 alice x y >/dev/null 2>&1; echo $?)"
+check "a hold with no lift condition is refused" 64 "$(m hold add all alice "" y >/dev/null 2>&1; echo $?)"
+check "a hold with a tab is refused" 64 "$(m hold add all alice "x	z" y >/dev/null 2>&1; echo $?)"
+check "a lift with no who is refused" 64 "$(m hold lift 1 "" >/dev/null 2>&1; echo $?)"
+check "no row was added by a refusal" 4 "$(sqlite3 "$MW_MEMORY" 'select count(*) from holds')"
+# A memory that cannot be read is not free: the hold may stand.
+cp "$MW_MEMORY" "$tmp/holds-broken.db"
+sqlite3 "$tmp/holds-broken.db" 'drop table holds; create view holds as select 1/0 as x'
+check "an unreadable hold record holds" 1 "$(MW_MEMORY=$tmp/holds-broken.db hfree 21)"
+
+# Audits: one lens each, never two of a lens at once, oldest lens first.
+check "a fresh target starts with the first lens" security "$(m audit next comp-a)"
+a1=$(m audit start comp-a security abc123)
+check "audit start prints an id" 1 "$a1"
+m audit start comp-a security abc123 >/dev/null 2>&1
+check "a second audit of a running lens exits 1" 1 $?
+a2=$(m audit start comp-a error-handling abc123)
+check "another lens may run beside it" 2 "$a2"
+check "next skips the running lenses" type-safety "$(m audit next comp-a)"
+m audit start comp-a speed abc123 >/dev/null 2>&1
+check "an unknown lens exits 64" 64 $?
+m audit start 'Comp A' security abc123 >/dev/null 2>&1
+check "a target that is not a word exits 64" 64 $?
+m audit end "$a1" "done" "backlog#3" && m audit end "$a2" "done" ""
+for l in type-safety performance architecture simplicity; do
+  m audit end "$(m audit start comp-a "$l" abc124)" "done" ""
+done
+check "after a round, the lens that ended first is next" security "$(m audit next comp-a)"
+m audit end "$a1" "done" x >/dev/null 2>&1
+check "an ended audit cannot end again" 1 $?
+check "list names each lens with its last run" 6 "$(m audit list comp-a | grep -c ' 0 running$')"
+check "list keeps the findings of the last run" 1 "$(m audit list comp-a | grep -c 'security | .* | abc123 backlog#3 | 0 running')"
+check "another factory of the industry sees the record" security "$(MW_FACTORY=f2 m audit next comp-a)"
+check "another industry does not" 0 "$(MW_FACTORY=f3 m audit list | grep -c .)"
+for l in security error-handling type-safety performance architecture simplicity; do m audit start comp-b "$l" r1 >/dev/null; done
+m audit next comp-b >/dev/null 2>&1
+check "next exits 1 when every lens runs" 1 $?
+
+# 1.x's patrol lock is gone: patrol is no lens, and a lens audit's target
+# is a word.
+m audit start comp-a patrol 2026-11-08T12:00:00Z >/dev/null 2>&1
+check "patrol is no lens" 64 $?
+m audit start o/tools security abc123 >/dev/null 2>&1
+check "a lens audit's target is a word" 64 $?
+
+# The order of idle work, as the skill states it: the line before an audit.
+audit_skill=$here/../../millwright-audit/SKILL.md
+at() { grep -n -m1 -F -- "$1" "$audit_skill" | cut -d: -f1; }
+line=$(at "1. **The line.**") audit=$(at "2. **An audit.**")
+check "the skill puts the line before an audit" 1 "$([ -n "$line" ] && [ -n "$audit" ] && [ "$line" -lt "$audit" ] && echo 1)"
+
+# A memory from before 1.x's patrol: its audits CHECK knows only the
+# lenses. Opening it moves the table to today's, which keeps 1.x's patrol
+# rows, with every audit and its id.
+cp "$MW_MEMORY" "$tmp/prepatrol.db"
+sqlite3 "$tmp/prepatrol.db" "DELETE FROM audits WHERE lens = 'patrol';
+  CREATE TABLE audits_old (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
+    factory TEXT NOT NULL, target TEXT NOT NULL,
+    lens TEXT NOT NULL CHECK (lens IN ('security', 'error-handling', 'type-safety', 'performance', 'architecture', 'simplicity')),
+    rev TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'abandoned')),
+    ended_at TEXT, findings TEXT NOT NULL DEFAULT '');
+  INSERT INTO audits_old SELECT * FROM audits; DROP TABLE audits; ALTER TABLE audits_old RENAME TO audits;"
+rows=$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits")
+check "the lens record reads the same" security "$(MW_MEMORY=$tmp/prepatrol.db m audit next comp-a)"
+check "an older memory takes today's audits table" 1 \
+  "$(sqlite3 "$tmp/prepatrol.db" "select count(*) from sqlite_master where type = 'table' and name = 'audits' and sql like '%''patrol''%'")"
+check "and keeps its audits and their ids" "$rows" \
+  "$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits")"
+
+# The backlog's triage: one row per item, applied, ended, counted.
+t1=$(m triage add 5 split loop 2026-10-27T09:00:00Z "tehas ticket A, by hand")
+check "triage add prints an id" 1 "$t1"
+t2=$(m triage add 6 other-team millwright 2026-10-27T10:00:00Z "pi-rukas ticket")
+t3=$(m triage add 7 security millwright 2026-10-27T11:00:00Z "owner's private route" security)
+m triage add 8 maybe loop 2026-10-27T09:00:00Z x >/dev/null 2>&1
+check "an unknown verdict exits 64" 64 $?
+m triage add 8 fixed robot 2026-10-27T09:00:00Z x >/dev/null 2>&1
+check "an unknown source exits 64" 64 $?
+m triage add 8 fixed loop yesterday x >/dev/null 2>&1
+check "a filing time that is not a UTC time exits 64" 64 $?
+check "three items are open" 3 "$(m triage open | grep -c '^#')"
+m triage apply "$t1" tehas#930
+check "an applied item names its ticket" 1 "$(m triage open | grep -c 'backlog#5 .* tehas#930')"
+m triage outcome "$t1" shipped "PR 933"
+check "an ended item is not open" 0 "$(m triage open | grep -c 'backlog#5 ')"
+m triage outcome "$t2" lost >/dev/null 2>&1
+check "an unknown outcome exits 64" 64 $?
+check "another factory does not see them" 0 "$(MW_FACTORY=f2 m triage open | grep -c '^#')"
+st=$(m triage stats)
+check "stats count the verdicts" 1 "$(grep -cE '^split +1' <<<"$st")"
+check "stats count the sources" 1 "$(grep -cE '^loop +1 ' <<<"$st")"
+check "stats count security items apart" 1 "$(grep -cE '^security items +1' <<<"$st")"
+check "stats count shipped tickets" 1 "$(grep -cE '^shipped +1' <<<"$st")"
+check "the security row keeps its flag" 1 "$(sqlite3 "$MW_MEMORY" "select security from triage where id = $t3")"
+
+# A bin folder first on PATH: the cases below write their stubs of
+# industry-millwright, industry-workshop and industry-mcp there, so they come
+# before the real binary. file-issue's cases are Rust tests now:
+# crates/millwright/tests/it/file_issue.rs.
+mkdir -p "$tmp/bin"
+export PATH="$tmp/bin:$PATH"
+
+# Settings from the industry's settings repository, then the local file.
+mkdir -p "$tmp/other" "$tmp/settings/s1"
+printf 'MW_INDUSTRY=i1\nMW_FACTORY=s1\nMW_REPO=o/local\nMW_SETTINGS_DIR=%s\n' "$tmp/settings/s1" >"$tmp/other/s1.env"
+printf 'MW_REPO=o/shared\nMW_ADAPTER=tehas\nMW_TRAITS="lang=rust ui=no"\nMW_RESERVED="5 10-12"\n' >"$tmp/settings/s1/millwright.env"
+load() { (unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$1 mw_load && echo "$MW_REPO|$MW_ADAPTER|$MW_TRAITS|$MW_SETTINGS_DIR"); }
+check "the settings repository fills in, the local file wins" "o/local|tehas|lang=rust ui=no|$tmp/settings/s1" \
+  "$(load "$tmp/other/s1.env")"
+sed "s|$tmp/settings/s1|$tmp/settings/none|" "$tmp/other/s1.env" >"$tmp/other/s2.env"
+load "$tmp/other/s2.env" >/dev/null 2>&1
+check "a settings directory that is not there exits 78" 78 $?
+mkdir -p "$tmp/settings/empty"
+sed "s|$tmp/settings/s1|$tmp/settings/empty|" "$tmp/other/s1.env" >"$tmp/other/s3.env"
+load "$tmp/other/s3.env" >/dev/null 2>&1
+check "a settings directory without millwright.env exits 78" 78 $?
+check "that error is one line" 1 \
+  "$(load "$tmp/other/s3.env" 2>&1 | wc -l)"
+
+# Reserved issues. scripts/reserved loads the settings and hands the verb to
+# industry-millwright reserved, whose cases are Rust tests
+# (crates/millwright/tests/it/reserved.rs). This stub logs what it is handed and
+# runs the memory's verbs.
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$TEST_MILLWRIGHT_BIN" "$@"
+echo "$*" >>"$HELD_LOG"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+export HELD_LOG=$tmp/held.log
+: >"$HELD_LOG"
+r() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/s1.env "$here/reserved" "$@"; }
+r is 13 >/dev/null 2>&1
+check "reserved hands its verb to industry-millwright" "reserved is 13" "$(tail -n 1 "$HELD_LOG")"
+PATH="/usr/bin:/bin" r is 13 >/dev/null 2>&1
+check "reserved without industry-millwright exits 78" 78 $?
+for bad in "5 x" "12-10" "0" "5,6" "1-20000"; do
+  sed -i "s|^MW_RESERVED=.*|MW_RESERVED=\"$bad\"|" "$tmp/settings/s1/millwright.env"
+  MW_FACTORY_FILE=$tmp/other/s1.env "$here/mw-mem" stats >/dev/null 2>&1
+  check "MW_RESERVED=\"$bad\" exits 78" 78 $?
+done
+sed -i 's|^MW_RESERVED=.*|MW_RESERVED=|' "$tmp/settings/s1/millwright.env"
+
+# Traits.
+for bad in lang=Rust shape=blob color=red gate=medium ui= lang; do
+  sed -i "s|^MW_TRAITS=.*|MW_TRAITS=\"lang=bash $bad\"|" "$tmp/settings/s1/millwright.env"
+  MW_FACTORY_FILE=$tmp/other/s1.env "$here/mw-mem" stats >/dev/null 2>&1
+  check "a trait word $bad exits 78" 78 $?
+done
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
+check "every key of the vocabulary loads" "o/local" "$(load "$tmp/other/s1.env" | cut -d'|' -f1)"
+# A word of the vocabulary with no file loads, and factory status names it, once a
+# pass: step 0 reads nothing for it.
+check "the words with no traits file" "lang=c++ shape=fullstack tests=vitest gate=short ui=yes" \
+  "$(unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/s1.env mw_load && mw_traits_unread | tr '\n' ' ' | sed 's/ $//')"
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=rust lang=go"|' "$tmp/settings/s1/millwright.env"
+check "a word with a file is not named" "lang=go" \
+  "$(unset MW_FACTORY; . "$here/mw-env.sh"; MW_FACTORY_FILE=$tmp/other/s1.env mw_load && mw_traits_unread)"
+sed -i 's|^MW_TRAITS=.*|MW_TRAITS="lang=c++ shape=fullstack tests=vitest gate=short ui=yes"|' "$tmp/settings/s1/millwright.env"
+shapes=$(. "$here/mw-env.sh"; echo "$mw_trait_shapes")
+check "traits/README.md names every shape the loader knows" "$shapes" \
+  "$(for s in $shapes; do grep -q "\`$s\`" "$here/../traits/README.md" && printf '%s ' "$s"; done | sed 's/ $//')"
+
+# Learning by trait. f1 and f2 share lang=bash; f3, of another industry,
+# has lang=rust as f2 does.
+echo 'MW_TRAITS="lang=bash shape=platform"' >>"$tmp/.config/millwright/f1.env"
+echo 'MW_TRAITS="lang=bash  lang=rust"' >>"$tmp/.config/millwright/f2.env"
+echo 'MW_TRAITS="lang=rust"' >>"$tmp/.config/millwright/f3.env"
+c3=$(m case add 20 cap-t cause act)
+check "case add stores the factory's traits" "lang=bash shape=platform" \
+  "$(sqlite3 "$MW_MEMORY" "select traits from cases where id = $c3")"
+c4=$(MW_FACTORY=f2 m case add 21 cap-t cause act)
+check "the traits are stored one space apart" "lang=bash lang=rust" \
+  "$(sqlite3 "$MW_MEMORY" "select traits from cases where id = $c4")"
+m case outcome "$c3" shipped
+lt=$(m lesson add trait:lang=rust topic-r "rule r" "why r")
+check "a trait lesson stores its trait" "trait lang=rust" \
+  "$(sqlite3 "$MW_MEMORY" "select scope, trait from lessons where id = $lt" | tr '|' ' ')"
+m lesson add trait:color=red t r w >/dev/null 2>&1
+check "a trait lesson outside the vocabulary exits 64" 64 $?
+MW_FACTORY=f2 m lesson add factory topic-f2 "rule f2" "why" >/dev/null
+check "recall orders factory, trait, industry, global" "topic-f2 topic-r topic-i topic-g" \
+  "$(MW_FACTORY=f2 m recall "" rule | grep -o 'topic-[a-z0-9]*' | tr '\n' ' ' | sed 's/ $//')"
+check "recall names the trait scope" 1 "$(MW_FACTORY=f2 m recall "" rule | grep -c '| trait:lang=rust |')"
+check "a factory without the trait does not see its lesson" 0 "$(m recall "" rule | grep -c topic-r)"
+check "a factory of another industry with the trait sees it" 1 "$(MW_FACTORY=f3 m recall "" rule | grep -c topic-r)"
+check "export names the trait" 1 "$(MW_FACTORY=f2 m export 1 | grep -c '(trait:lang=rust, seen 1')"
+# Per skills commit: the commit the chat names, a checkout's own, or none known.
+MW_MEMORY=$tmp/skills.db m init
+sk() { MW_MEMORY=$tmp/skills.db MW_SKILLS_COMMIT=$1 "$here/mw-mem" "${@:2}"; }
+id=$(sk aaaaaaaaaaaaaaaa case add 1 cap-a cause action)
+sk aaaaaaaaaaaaaaaa case outcome "$id" shipped
+sk aaaaaaaaaaaaaaaa case add 2 cap-a cause action >/dev/null
+sk bbbbbbbbbbbbbbbb case add 3 cap-a cause action >/dev/null
+out=$(MW_MEMORY=$tmp/skills.db m stats --by-skills)
+check "by-skills has a row per commit" 2 "$(grep -c -E '^(aaaaaaaaaa|bbbbbbbbbb) ' <<<"$out")"
+check "by-skills counts a commit's cases and outcomes" 1 "$(grep -c -E '^aaaaaaaaaa +2 +1 +0 +1 ' <<<"$out")"
+check "by-skills says nothing of shifts with no chat store" 0 "$(grep -c 'shifts per' <<<"$out")"
+out=$(MW_MEMORY=$tmp/skills.db MW_CHAT_DB=$tmp/none.db m stats --by-skills)
+check "by-skills says nothing of shifts with a missing store" 0 "$(grep -c 'shifts per' <<<"$out")"
+sqlite3 "$tmp/chat.db" "CREATE TABLE shifts (factory TEXT, started INTEGER, ended INTEGER, minutes INTEGER, skills TEXT);
+  INSERT INTO shifts VALUES ('$MW_FACTORY', 1, 2, 90, 'aaaaaaaaaaaaaaaa'), ('$MW_FACTORY', 3, NULL, NULL, 'aaaaaaaaaaaaaaaa');"
+out=$(MW_MEMORY=$tmp/skills.db MW_CHAT_DB=$tmp/chat.db m stats --by-skills)
+check "by-skills counts a commit's shifts and hours" 1 "$(grep -c -E '^aaaaaaaaaa +2 +1 +1.5' <<<"$out")"
+checkout=$tmp/checkout
+mkdir -p "$checkout"
+cp -R "$here" "$checkout/scripts"
+cp -R "$here/../adapters" "$checkout/adapters"
+git -C "$checkout" init -q
+git -C "$checkout" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+MW_MEMORY=$tmp/hand.db "$checkout/scripts/mw-mem" init
+MW_MEMORY=$tmp/hand.db "$checkout/scripts/mw-mem" case add 1 cap-a cause action >/dev/null
+check "a hand-run session writes its checkout's commit" "$(git -C "$checkout" rev-parse HEAD)" \
+  "$(sqlite3 "$tmp/hand.db" 'select skills from cases')"
+rm -rf "$checkout/.git"
+MW_MEMORY=$tmp/bare.db "$checkout/scripts/mw-mem" init
+MW_MEMORY=$tmp/bare.db GIT_CEILING_DIRECTORIES=$tmp "$checkout/scripts/mw-mem" case add 1 cap-a cause action >/dev/null
+check "outside git the commit is empty" "|" "$(sqlite3 "$tmp/bare.db" "select '|' || skills from cases")"
+
+out=$(m stats --by-trait)
+check "stats by trait counts each word across the industry" 1 \
+  "$(grep -cE '^lang=bash +2 +1 +0 +1 *$' <<<"$out")"
+check "stats by trait leaves other industries out" 1 "$(grep -cE '^lang=rust +1 ' <<<"$out")"
+lw=$(m lesson add factory topic-w "rule w" "why w" "$c3")
+m lesson seen "$lw" "$c4" >/dev/null
+check "widen lists a factory lesson seen in another factory, with shared traits" \
+  "#$lw topic-w | i1/f1 | i1/f2 | cases $c4 | shared: lang=bash" "$(m widen | grep topic-w)"
+check "widen leaves out a lesson seen in its own factory only" 0 "$(m widen | grep -c topic-f2)"
+m observe probe v1 && m observe probe v2
+check "observed prints the newest value first" "v2 v1" "$(m observed probe 5 | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//')"
+
+# A memory made by the schema before traits keeps its rows and gains them.
+sqlite3 "$tmp/old.db" <<'SQL'
+CREATE TABLE cases (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
+  factory TEXT NOT NULL, issue INTEGER NOT NULL, signal TEXT NOT NULL, cause TEXT NOT NULL,
+  action TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL DEFAULT 'pending',
+  outcome_at TEXT, pr INTEGER, note TEXT NOT NULL DEFAULT '');
+CREATE INDEX cases_signal ON cases (signal);
+CREATE INDEX cases_issue ON cases (industry, factory, issue);
+CREATE TABLE lessons (id INTEGER PRIMARY KEY, at TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('global', 'industry', 'factory')),
+  industry TEXT, factory TEXT, topic TEXT NOT NULL, rule TEXT NOT NULL, why TEXT NOT NULL,
+  seen INTEGER NOT NULL DEFAULT 1, last_seen TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'candidate' CHECK (status IN ('candidate', 'adopted', 'retired')));
+CREATE TABLE lesson_cases (lesson INTEGER NOT NULL REFERENCES lessons (id),
+  case_id INTEGER NOT NULL REFERENCES cases (id), PRIMARY KEY (lesson, case_id));
+CREATE TABLE actions (at TEXT NOT NULL, industry TEXT NOT NULL, factory TEXT NOT NULL,
+  issue INTEGER NOT NULL, verb TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE observations (at TEXT NOT NULL, industry TEXT NOT NULL, factory TEXT NOT NULL,
+  key TEXT NOT NULL, value TEXT NOT NULL);
+INSERT INTO cases (at, industry, factory, issue, signal, cause, action) VALUES ('t', 'i1', 'f1', 7, 'cap-o', 'c', 'a');
+INSERT INTO lessons (at, scope, industry, factory, topic, rule, why, seen, last_seen)
+  VALUES ('t', 'factory', 'i1', 'f1', 'topic-o', 'rule o', 'why o', 3, 't');
+INSERT INTO lesson_cases VALUES (1, 1);
+INSERT INTO actions VALUES ('t', 'i1', 'f1', 7, 'label', 'x');
+INSERT INTO observations VALUES ('t', 'i1', 'f1', 'eras', 'v');
+SQL
+MW_MEMORY=$tmp/old.db m init
+check "init migrates an older memory" 0 $?
+check "the migrated memory keeps its rows" "1 1 1 1 1" "$(sqlite3 -separator ' ' "$tmp/old.db" 'select
+  (select count(*) from cases), (select count(*) from lessons), (select count(*) from lesson_cases),
+  (select count(*) from actions), (select count(*) from observations)')"
+check "the migrated lesson keeps its id, count and case" "1|3|1" \
+  "$(sqlite3 "$tmp/old.db" 'select l.id, l.seen, lc.case_id from lessons l join lesson_cases lc on lc.lesson = l.id')"
+check "the migrated memory recalls its old lesson by its case" 1 "$(MW_MEMORY=$tmp/old.db m recall cap-o | grep -c topic-o)"
+MW_MEMORY=$tmp/old.db m lesson add trait:lang=bash topic-n r w >/dev/null
+check "the migrated memory takes a trait lesson" 0 $?
+check "the migrated memory stamps a case" 0 "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m case add 8 cap-s cause action >/dev/null; echo $?)"
+check "the migrated memory stamps an action" "c1" "$(MW_MEMORY=$tmp/old.db MW_SKILLS_COMMIT=c1 m act 8 label x >/dev/null; sqlite3 "$tmp/old.db" "select skills from actions where issue = 8")"
+check "an old row has no commit" "" "$(sqlite3 "$tmp/old.db" "select skills from cases where issue = 7 limit 1")"
+MW_MEMORY=$tmp/old.db m init
+check "migrating twice changes nothing" "2" "$(sqlite3 "$tmp/old.db" 'select count(*) from lessons')"
+check "the oldest memory gains reviewed_at" 1 "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'")"
+check "the oldest memory gains the setting, source and retired columns" 4 \
+  "$(sqlite3 "$tmp/old.db" "select count(*) from pragma_table_info('lessons') where name in ('setting', 'source', 'retired_at', 'retired_by')")"
+cp "$tmp/stale.db" "$tmp/unset.db"
+sqlite3 "$tmp/unset.db" 'alter table lessons drop column setting; alter table lessons drop column source;
+  alter table lessons drop column retired_at; alter table lessons drop column retired_by'
+rows=$(sqlite3 "$tmp/unset.db" 'select count(*) from lessons')
+MW_MEMORY=$tmp/unset.db m recall >/dev/null
+check "a memory from before #410 gains the columns and keeps its rows" "4 $rows" \
+  "$(sqlite3 -separator ' ' "$tmp/unset.db" "select (select count(*) from pragma_table_info('lessons') where name in ('setting', 'source', 'retired_at', 'retired_by')), (select count(*) from lessons)")"
+cp "$tmp/stale.db" "$tmp/prior.db"
+sqlite3 "$tmp/prior.db" 'alter table lessons drop column reviewed_at'
+rows=$(sqlite3 "$tmp/prior.db" 'select count(*) from lessons')
+MW_MEMORY=$tmp/prior.db m recall >/dev/null
+check "an older memory gains reviewed_at and keeps its rows" "1 $rows" \
+  "$(sqlite3 -separator ' ' "$tmp/prior.db" "select (select count(*) from pragma_table_info('lessons') where name = 'reviewed_at'), (select count(*) from lessons)")"
+
+# The industry sweep is industry-millwright's, with Rust tests
+# (crates/millwright/tests/it/industry.rs), and so is `ask stale`
+# (tests/it/mem.rs). A bad setting stops before anything is read:
+echo 'MW_STALE_HOURS=0' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "MW_STALE_HOURS of 0 exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+echo 'MW_STALE_HOURS=721' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "MW_STALE_HOURS past a month exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+echo 'MW_MILLWRIGHT_LOGIN="a b"' >>"$tmp/.config/millwright/f1.env"
+MW_FACTORY=f1 "$here/mw-mem" ask open >/dev/null 2>&1
+check "a malformed MW_MILLWRIGHT_LOGIN exits 78" 78 $?
+sed -i '$d' "$tmp/.config/millwright/f1.env"
+
+# The floor is a size; anything else stops, before a factory is touched.
+for good in 30g 800m; do
+  printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=%s\n' "$good" >"$tmp/other/fl.env"
+  (MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/fl.env; . "$here/mw-env.sh"; mw_load)
+  check "MW_DISK_FLOOR=$good loads" 0 $?
+done
+check "20g is its bytes" 21474836480 "$(
+  printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=20g\n' >"$tmp/other/fl.env"
+  MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/fl.env; . "$here/mw-env.sh"; mw_load; echo "$MW_DISK_FLOOR_BYTES")"
+for bad in lots 30 30t g 3g0 -1g; do
+  printf 'MW_INDUSTRY=i1\nMW_FACTORY=fl\nMW_REPO=o/r\nMW_ADAPTER=tehas\nMW_DISK_FLOOR=%s\n' "$bad" >"$tmp/other/fl.env"
+  (MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/fl.env; . "$here/mw-env.sh"; mw_load) 2>/dev/null
+  check "MW_DISK_FLOOR=$bad exits 78" 78 $?
+done
+
+# The reach: a setting of the local file, one of two words. The tehas
+# adapter's MCP way in, against a stub industry-mcp that records its
+# arguments.
+m1() { printf '%s\n' MW_INDUSTRY=i1 MW_FACTORY=m1 MW_REPO=o/r MW_ADAPTER=tehas "$@" >"$tmp/other/m1.env"; }
+# With the SSH settings, so the refusal is the setting's and nothing else.
+m1 MW_SSH_HOST=h MW_SSH_USER=u MW_REACH=nope
+MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" status >/dev/null 2>&1
+check "MW_REACH=nope exits 78" 78 $?
+cat >"$tmp/bin/industry-mcp" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$MCP_LOG"
+[ -z "${MCP_ENV_LOG:-}" ] || echo "${MW_MCP_URL:-} ${MW_MCP_KEY_FILE:-}" >>"$MCP_ENV_LOG"
+case "$1" in
+  events) exit "${MCP_EVENTS_RC:-69}" ;;
+  call) [ "${MCP_CALL_RC:-0}" -eq 0 ] || exit "$MCP_CALL_RC"; echo "mcp $*" ;;
+  status-sweep)
+    [ "${MCP_SWEEP_RC:-0}" -eq 0 ] || exit "$MCP_SWEEP_RC"
+    # The refusal as industry-mcp writes it, and a factory's answer.
+    if [ -n "${MCP_REFUSE:-}" ]; then
+      echo "industry-mcp: factory_status: the MCP server refused the request: $MCP_REFUSE (MW_MCP_URL $MW_MCP_URL, MW_MCP_KEY_FILE ${MW_MCP_KEY_FILE##*/})" >&2
+      exit 1
+    fi
+    if [ -n "${MCP_SWEEP:-}" ]; then printf '%s\n' "$MCP_SWEEP"; else echo "mcp $*"; fi ;;
+  *) echo "mcp $*" ;;
+esac
+SH
+chmod +x "$tmp/bin/industry-mcp"
+export MCP_LOG=$tmp/mcp.log
+mf() { MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/factory" "$@"; }
+# From here scripts/factory runs industry-millwright factory: a copy of the
+# build, so that a stub written over it later never reaches the build itself.
+rm -f "$tmp/bin/industry-millwright"
+cp "$TEST_MILLWRIGHT_BIN" "$tmp/bin/industry-millwright"
+echo key >"$tmp/mcp.key"
+# The chat exports its own factory's MCP pair, and a session loads the others
+# with it still set. Each read goes to the loaded factory's URL with that
+# factory's own key file, taken from beside the inherited one, or stops with
+# 78: the inherited pair is never sent.
+mkdir -p "$tmp/secrets"
+echo key-m1 >"$tmp/secrets/INDUSTRY_MCP_KEY_M1"
+echo key-other >"$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+export MCP_ENV_LOG=$tmp/mcp-env.log
+inherited() { MW_MCP_URL=http://other MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F" mf "$@"; }
+m1 MW_REACH=mcp MW_MCP_URL=http://m1
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair: status dials this factory with its own key" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp
+: >"$MCP_ENV_LOG"
+inherited status >/dev/null 2>&1
+check "another factory's inherited pair and no URL of its own: status exits 78" 78 $?
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+# The pair the chat exports for the factory it was started for is that
+# factory's own, and is used as it is.
+: >"$MCP_ENV_LOG"
+MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_M1" mf status >/dev/null 2>&1
+check "this factory's own inherited pair is used" \
+  "http://m1 $tmp/secrets/INDUSTRY_MCP_KEY_M1" "$(cat "$MCP_ENV_LOG")"
+# A URL of one factory and a key file of another stop at the load, before the
+# request: the server would answer with the caller's name attached.
+m1 MW_REACH=mcp MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/secrets/INDUSTRY_MCP_KEY_OTHER_F"
+: >"$MCP_ENV_LOG"
+out=$(mf status 2>&1)
+check "a key file of another factory exits 78" 78 $?
+check "and names the URL's factory and the key file's basename only" \
+  "millwright: MW_MCP_URL is for m1, but MW_MCP_KEY_FILE INDUSTRY_MCP_KEY_OTHER_F is another factory's key; nothing sent" "$out"
+check "and nothing was sent" "" "$(cat "$MCP_ENV_LOG")"
+m1 MW_REACH=mcp MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$tmp/other/other-f.mcp-key"
+mf status >/dev/null 2>&1
+check "a <factory>.mcp-key of another factory exits 78" 78 $?
+# A pair that agrees is sent, so the refusal cannot fire on a correct one.
+for k in "$tmp/secrets/INDUSTRY_MCP_KEY_M1" "$tmp/mcp.key"; do
+  m1 MW_REACH=mcp MW_MCP_URL=http://m1 MW_MCP_KEY_FILE="$k"
+  : >"$MCP_ENV_LOG"
+  mf status >/dev/null 2>&1
+  check "a key file that agrees, ${k##*/}: status is sent" "0 http://m1 $k" "$? $(cat "$MCP_ENV_LOG")"
+done
+m1 MW_REACH=mcp MW_MCP_URL=http://f MW_MCP_KEY_FILE="$tmp/mcp.key"
+printf '#!/usr/bin/env bash\necho "workshop $*"\n' >"$tmp/bin/industry-workshop"
+chmod +x "$tmp/bin/industry-workshop"
+check "queue hands a move to industry-workshop, with the factory" 'workshop queue m1 {"kind":"loose","issue":12,"at":1}' \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" '{"kind":"loose","issue":12,"at":1}')"
+check "queue with no move is the read, with the factory alone" "workshop queue m1" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue")"
+printf '#!/usr/bin/env bash\necho "{\\"order\\":1}"\n' >"$tmp/bin/industry-workshop"
+cat >"$tmp/bin/industry-millwright" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-}" = mem ] && exec "$TEST_MILLWRIGHT_BIN" "$@"
+echo "mw $* $(cat)"
+SH
+chmod +x "$tmp/bin/industry-millwright"
+check "approvals pipes the queue to industry-millwright, with the repository and the record" \
+  "mw approvals --repo o/r --record $tmp/approvals/i1/m1 {\"order\":1}" \
+  "$(MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals")"
+"$here/approvals" extra >/dev/null 2>&1
+check "approvals takes no argument" 64 $?
+rm "$tmp/bin/industry-millwright"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/approvals" >/dev/null 2>&1
+check "approvals without industry-millwright exits 78" 78 $?
+rm "$tmp/bin/industry-workshop" "$tmp/bin/industry-mcp"
+PATH="$tmp/bin:/usr/bin:/bin" MW_FACTORY='' MW_FACTORY_FILE=$tmp/other/m1.env "$here/queue" >/dev/null 2>&1
+check "queue without industry-workshop exits 78" 78 $?
+# release: its cases are Rust tests now, in crates/millwright/tests/it/release.rs,
+# run through this script's shim.
+# Pseudonyms: stable, private, numbered on a clash.
+ps() { "$here/pseudonym" "$@"; }
+p1=$(ps "Project for Corporation A")
+check "a pseudonym is an adjective and an animal" 1 "$(grep -cE '^[a-z]+-[a-z]+$' <<<"$p1")"
+check "the same name gets the same pseudonym" "$p1" "$(ps "project  for corporation a")"
+check "the table holds the name, lower case" 1 "$(ps list | grep -c "^project for corporation a	$p1$")"
+check "the salt and table are private" "600 600" "$(stat -c %a "$HOME/.config/millwright/pseudonym.salt" "$HOME/.local/share/millwright/pseudonyms.tsv" | tr '\n' ' ' | sed 's/ $//')"
+ps >/dev/null 2>&1
+check "no name exits 64" 64 $?
+mv "$HOME/.config/millwright/pseudonym.salt" "$tmp/salt.kept"
+p2=$(MW_PSEUDONYMS=$tmp/other.tsv ps "Project for Corporation A")
+mv "$tmp/salt.kept" "$HOME/.config/millwright/pseudonym.salt"
+check "another salt gives another pick (or the same by chance, never the name)" 0 "$(grep -ci corporation <<<"$p2")"
+pick=$(MW_PSEUDONYMS=$tmp/probe.tsv ps "Clash Source")
+printf 'taken name\t%s\n' "$pick" >>"$HOME/.local/share/millwright/pseudonyms.tsv"
+check "a pick another name holds is numbered" "$pick-2" "$(ps "Clash Source")"
+
+# The queue takes no argument (the read) or one move as JSON; anything else
+# is a wrong call, stopped before settings or industry-workshop are looked at,
+# with both forms named.
+q() { MW_FACTORY=f1 "$here/queue" "$@"; }
+err=$(q next 2>&1 >/dev/null)
+check "queue next is not a move: 64" 64 $?
+check "and the usage names the read form" 1 "$(grep -c '^usage: queue  ' <<<"$err")"
+check "and the move's shape" 1 "$(grep -c '{"kind":"loose","issue":9,"at":0}' <<<"$err")"
+check "and says the argument was taken as a move" 1 "$(grep -c "takes a move as JSON, not 'next'" <<<"$err")"
+q '{}' '{}' >/dev/null 2>&1
+check "two arguments: 64" 64 $?
+check "queue --help prints the usage and exits 0" "1" "$("$here/queue" --help | grep -c '^usage: queue  ')"
+
+exit "$fails"

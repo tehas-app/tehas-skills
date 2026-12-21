@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs one adapter verb against the configured factory:
+#   MW_FACTORY=<name> factory <verb> [args]
+# The verbs, their lines and their exits are industry-millwright's
+# (crates/millwright/src/factory), and `factory` with no verb prints them.
+# This loads the factory's settings (mw-env.sh) and hands over.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+exec industry-millwright factory "$@"

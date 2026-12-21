@@ -1,0 +1,595 @@
+# The tehas adapter
+
+For a factory that runs tehas (a single-project appliance: GitHub issues in,
+pull requests out, cycles run by pi-rukas in a container). Read with
+`SKILL.md`. Causes of stops seen so far: `parks.md`.
+
+## Topic files
+
+The rest of the tehas half is in files of their own, read when the work needs them:
+
+- `writing-issues.md`: what a cycle reads from an issue, how to write one it can finish, and resume notes.
+- `planning.md`: planning a split or a new issue with `tehas:plan`, and the cycle findings left in the backlog.
+- `causes.md`: telling the causes of a stop apart (with `parks.md`, the caps seen).
+- `releases.md`: the eras by image, and tagging and deploying a release.
+- `triage.md`: where each verdict of the backlog's triage goes, and stuck pull requests.
+- `audits.md`: what to audit when the line has nothing to do, and where the lens texts are.
+
+Where a tehas host's disk goes is in `../../../millwright-disk/cruft/adapter-tehas.md`.
+
+## Settings
+
+Beside the common ones (`SKILL.md`, Setup). In the factory's
+`millwright.env` in the industry's settings repository:
+
+```
+MW_ADAPTER=tehas
+MW_BACKLOG=<owner>/<backlog>   # private; where findings go
+MW_FACTORY_LOGIN=<login>       # who the factory opens pull requests as
+MW_COMPONENTS="tehas=<owner>/tehas pi-rukas=<owner>/pi-rukas host=-"
+```
+
+In the local `~/.config/millwright/<factory>.env`, since they belong to the
+machine the millwright runs on:
+
+```
+MW_SSH_HOST=tehas-tehas        # the factory host
+MW_SSH_USER=boss               # the factory's user
+MW_SSH_KEY=~/.ssh/<key>        # optional
+```
+
+List every part a finding can be about: the factory's repository, the agent
+(pi-rukas), the industry and its settings, and `host=-` for the machines.
+
+The scripts run only the factory's own commands as its user, plus reads of
+its logs where the API has no answer yet (marked GAP in the adapter's code,
+`crates/millwright/src/factory`).
+`factory status --sweep` reads `tehas status --json` and, from GitHub as
+the chat's account, when `needs-human-attention` last went on each open issue that carries it. Its
+`queued` is what the dispatcher could start: ready issues not running or
+stopped, less those its last poll held with `skip` or `wait` (an open
+planning session, an open blocker). `waiting` is tehas's own demand figure,
+which counts those too. Both lists are read whole, up to 200 stopped and
+1000 ready issues: past that, or when one issue does not read, the sweep
+fails rather than count short.
+A stop whose newest work run was a start the factory refused before any
+step (`tehas history --json`) carries the word `refused`; a history it cannot
+read leaves the stop without it. See parks.md's "refused start" row.
+Its `free` is the status's `room`, the room the last poll saw before its own
+starts: after a poll that started cycles it still counts the places they
+took, until the next poll (2026-10-29, 7 starts, `free 7` with all 7 busy).
+Read the dispatcher's `holding:` line when the two disagree.
+
+Industry reports a factory stuck from `waiting`, `room` and the newest
+start, since `tehas status --json` says neither which issues the dispatcher
+holds nor why. Its stuck report therefore carries no blocker list from a
+tehas release that does not add one: `factory decisions` is where the `wait`,
+`skip` and `hold` lines are, each with its issue and reason.
+
+`factory overlap` reads the body's `[paths: ...]` lists when it has one, and
+every backticked path, Out of scope included, when it has none. A directory
+matches everything under it: read the hits against the deliverables' paths.
+A folder of per-change fragments (`changelog.d/`) is the exception: it
+matches nothing, and two fragments meet only when they are the same file,
+so an issue that adds its own fragment does not meet a release's notes
+collector. `CHANGELOG.md` itself still meets. A
+mention does not block a ready; a real shared file does. It compares against
+issues already ready, so ready them in order and overlap the next one.
+
+The workshop's queue holds by the same reading on every sync: an issue whose
+paths meet a running or planned issue's, or one it ranked first, is left out
+of the start order. That is industry's overlap hold. The factory gets the
+order by `tehas order set --issues <list> --only --reason "industry queue"`
+(`start-order` in `tehas api --json`), sent again on
+every sync, and with `--only` a ready issue left out waits (`wait #N: not in
+the start order (--only)`), so the hold holds. The order has no expiry: the
+factory keeps it on disk until the workshop replaces it or clears it, through
+a restart of either side. When nothing ranks because issues are held for an
+overlap, the order is empty and those issues wait. When nothing ranks and
+nothing is held, and no reserved number carries a ready label, the workshop
+clears the order instead and tehas starts ready issues by its own rule: with
+`--only` naming no issue, a readied epic never reaches the factory's epic
+rule, so nothing of it is ever fed and the factory waits idle. `tehas order
+--json` shows what it holds. Industry manages tehas 2.x only, which always
+has it, and has no other way to hand a factory its order.
+
+The queue also leaves out an issue the dispatcher keeps refusing. When an
+issue is first in the ranking, a lane is free, and `factory decisions` shows
+a new `skip` or `hold` of it on two syncs running, the workshop marks it
+stalled: it leaves the order with the dispatcher's reason, and holds no path
+and no lane for what is behind it. It comes back when the dispatcher starts
+it, says nothing of it, or the issue changes on GitHub. When the decisions
+cannot be read, nothing is stalled. A `tehas:running` label that no cycle of
+`factory status` holds is read as a leftover: the issue reads by its other
+labels.
+
+Every verb runs `industry-millwright factory`, which holds the adapter;
+`scripts/factory` loads the settings and hands over. An industry release
+installs it. It reads GitHub as the chat's account.
+
+### Over MCP
+
+With `MW_REACH=mcp` in the local file the adapter reads the factory's
+read-only MCP server (tehas `host/docs/mcp-server.md`, on with `TEHAS_MCP=1`)
+through `industry-mcp`, and needs no SSH settings:
+
+```
+MW_REACH=mcp
+MW_MCP_URL=https://<factory host>/mcp   # the factory's MCP URL
+MW_MCP_KEY_FILE=~/.config/millwright/<factory>.mcp-key   # mode 600
+MW_FOLLOW_EVERY=15   # optional: seconds between follow's polls, at least 1
+```
+
+The key file's name says which factory it is for: `<factory>.mcp-key`, or
+`INDUSTRY_MCP_KEY_<FACTORY>` as industry's secrets name it. A key file named
+for another factory stops the verb with 78 before anything is sent, naming the
+key file by its basename. A pair inherited from the environment, as the chat
+exports for its own factory, is used only for that factory; for another, that
+factory's own `INDUSTRY_MCP_KEY_` file beside it is used, and the URL must come
+from its settings. `industry-mcp` names the URL and the key file's basename
+when the server refuses a request.
+
+| Verb | Over MCP |
+| --- | --- |
+| `status` | `factory_status` as short lines (health, its text, pause, limit, queue, a line a cycle and a planning session, demand, platform), at most 10 lines a list and 200 characters a line; when `/mcp` refuses, the health page after a `source` line, as below |
+| `status --json` | `factory_status` whole, as JSON, for a field the lines leave out; over SSH, `tehas status --json` |
+| `status --sweep` | `factory_status` for health, free, waiting and queued; the stops from GitHub, the same read as over SSH, not the factory's ticket lists; and `factory_sessions` for each stop's newest work run, for the word `refused` (`industry-mcp refused`): a stop whose run the sessions do not give says `not read <n>`, which is a run whose word is unknown, not a run that was not a refusal. When `/mcp` refuses, the health page, as below, and the stops still from GitHub. With `MW_GATE`, the factory's hold note from `ssh $MW_GATE factory hold <project>` as a `held` line, asked first, so a factory a person stopped is held, not down |
+| `history [issue]` | `factory_sessions`, filtered by `issue` for one issue, with the keys of `tehas history --json` where they differ (`pr`, `step`) |
+| `follow` | `factory_events`, polled; exits 69 until tehas has the tool |
+| `decisions [n]` | `industry-mcp decisions <n>`: `factory_decisions` with `limit` n (15 unset, at most 200), as JSON; exits 69 on a tehas that does not serve it yet |
+| `park-evidence` | `industry-mcp park-evidence <n>`: `factory_park` for the issue, as JSON: the last stopped run's step, cap, cause and failing check lines. The disk, the run's branch and the kept worktree are not served: say so in the report. Exits 69 on a tehas that does not serve it yet |
+| `eras` | exits 69 until `factory_sessions` carries the agent image |
+| `chain` | unchanged: it reads only GitHub |
+| `disk`, `clean` | through industry's gate, `ssh $MW_GATE factory disk\|clean <project>`, with no tool on the server; exit 69 without `MW_GATE` |
+| `overlap` | unchanged: `industry-millwright` reads only GitHub |
+| `stuck` | unchanged: `industry-millwright` reads only GitHub |
+| `stale` | unchanged: `industry-millwright` reads only GitHub |
+| `merges` | unchanged: `industry-millwright` reads only GitHub, so it answers in the chat where a factory file read would exit 69 |
+| `titles` | reads `tehas api` through industry's gate, `ssh $MW_GATE factory api <project>`, with no tool on the server; without an answer, or with one of another repository, it writes no title, exit 3. While a pull request that changes the title rule is open, read and write no title |
+
+The server does not say how many slots are free. The sweep's `free` is 0
+while the factory is paused, stale or without a usable limit, or while a
+cycle is building and an issue is in line (the line may be waiting for that
+slot), and 1 otherwise: a slot may be free, and one is all that is known.
+With nothing building, a slot is free whatever is in line. The sweep's
+`queued` over MCP is tehas's `inLine`, which counts the issues the dispatcher
+holds too (an open blocker, an open planning session), so it is not the SSH
+path's startable count: check what is in line before taking `queued` as
+work that can start. `stopped` is
+the time the issue was last updated, not the time the stop label went on.
+When a verb exits 69, say in the report what was not read and why.
+
+A refused read is its own case. When `/mcp` answers 401, 403 or 405, or 502
+from the proxy in front of it, `industry-mcp` exits 77, not 1. `status` and
+`status --sweep` then read the factory's health page, `GET /health` on the
+same origin, asked with no key, and print from it after a first line
+`source health-page (mcp refused: <status>)`. The page has the health, the
+queue, the cycles, the demand, the limit and the pause, so the sweep's
+`health`, `free`, `waiting` and `queued` lines are there; the `stopped`
+lines come from GitHub either way. They exit 77 only when the page does
+not answer either. A 401 or 502 from `/mcp` while `/health` answers 200 is a
+broken read path, not a factory that is down: read `/health` and GitHub, and
+say in the report what was not read.
+
+`disk` runs the factory's own `tehas disk --json` (`--full` with `--full`)
+as the factory's user, and prints the same lines over SSH and through the
+gate: `fs <path> <free> <total> <mount>` for the home and Docker's root,
+`fs-other` for `/tmp` and a scratch disk, which the floor does not apply to,
+and with `--full` `place`, `docker` and `stopped` lines; a `cut` line names
+what tehas could not read. `clean` runs `tehasbot clean` as the factory's
+user and prints the cleaner's own lines. The gate has no way to run anything
+else on the machine.
+
+#### Still read over SSH
+
+With `MW_REACH=mcp`, these reads still go over SSH, each through industry's
+gate (`ssh $MW_GATE factory <verb> <project>`), never as the factory's user:
+
+| Read | Verb | Why it is not over MCP | What would move it |
+| --- | --- | --- | --- |
+| The hold note | `status --sweep` | It is industry's own record of a drain or stop, not the factory's: the factory API has nothing to serve | Nothing in tehas; it stays with industry |
+| The disk | `status --sweep`, `disk` | The server's `factory_disk` reads the file the cleaner publishes hourly, not a reading now; the gate runs `tehas disk --json` | A reading on demand from the server; none is filed |
+| `tehas api` | `titles` | The server has no tool for the factory's features and pull request state labels | A tool in tehas; none is filed |
+
+`clean` goes through the gate too, but it changes the machine, so it stays off
+the read-only server by design. Without `MW_GATE` nothing is read over SSH at
+all: `disk` and `clean` exit 69, `titles` writes no title, and the sweep leaves
+out its `held` and `disk` lines.
+
+The SSH way in (`MW_REACH` unset) stays for a person's own session, where the
+factory's user is the only account on hand. Its reads of the factory's files
+are marked GAP in the adapter's code.
+
+The key: `industry workshop create` points each factory's `MW_MCP_KEY_FILE` at
+industry's secret `INDUSTRY_MCP_KEY_<FACTORY>`, the key `industry init`
+makes for each factory in `[workshop]`, which `industry factory create` gives
+the factory's server. A session of a person's own places
+`<factory>.mcp-key` by hand. A missing URL, a missing or unreadable key file,
+or one named for another factory stops the verb with 78 before any call.
+
+### Who starts a cycle
+
+tehas 2.0 dropped the millwright's grant (tehas#2894). A `tehas:ready`
+starts a cycle only when an account in `TEHAS_ALLOWED_LABELERS` applied it.
+The factory takes the millwright's own off as an outsider's, save on an
+epic's part under `TEHAS_MILLWRIGHT_EPICS` (see "Epics made ready"). tehas
+reads `TEHAS_MILLWRIGHT_FEED`, `TEHAS_MILLWRIGHT_MAX_FEEDS` and
+`TEHAS_MILLWRIGHT_MAX_RETRIES` no more, and industry's config rewrite drops
+them from `instance.env`. `tehas:millwright-escalated` says a person
+decides. A `tehas order set` of your own does not last: the workshop
+replaces the order on its next sync (`../../references/feed.md`, "Who
+starts work").
+
+A retry goes from the host. Industry's hourly millwright run (`industry
+millwright`) starts a stopped issue with `tehas start <n>`, on the approval
+of the allowed person whose `tehas:ready` the start rests on, at most twice
+after that approval. Before the start it comments
+`<!-- tehas:millwright issue=<n> action=retry -->`, and the issue's history
+says the cycle was started from the host. The factory reads nothing of
+that comment: it is industry's record of the start, and reaches no cycle.
+So the chat applies no `tehas:ready` to retry an issue and writes no marker
+comment for a start.
+
+After a park the dispatcher holds a new `tehas:ready` while the issue
+still has the body that cycle ran on (`hold #<n>: its last cycle parked on
+...`, tehas `host/docs/operating.md`). Only a park by a provider outage is
+exempt, and it has its own retry rule. So what follows a stop is:
+
+- **After a park**, any park but a provider outage: hand the issue to the
+  owner in the chat with its link, with the guidance or the body change
+  you propose, so they can edit the body, or reply to the park comment
+  with the word of one of its retries (`retry` or `retry-text`), or answer
+  through `tehas answer <issue> retry --by <login>`. A retry answered lifts
+  the park's hold.
+- **After any other stop**, the hourly millwright run may retry it as it
+  is. Guidance, or a change to the body (scope, a fact, a deliverable, a
+  rewrite or a split), is the owner's: a change to the body ends the
+  approval. Propose it to the owner the same way.
+
+## A person's refine
+
+`tehas:refine` from an account in `TEHAS_ALLOWED_LABELERS` asks for a
+refining session: a planning session that files the request as one issue a
+cycle can finish (tehas `host/docs/operating.md`, "Refining a request"). It
+is always actionable (owner decision, 2026-11-01): the newest `tehas:ready`
+or `tehas:refine` from an allowed account is the approval, and an edit to
+the body since ends it, as for `tehas:ready`. While the label is on, the
+session is asked for or running: the issue is busy, leave it alone.
+
+A refine that failed or parked (a planning turn with exit 2, a handoff
+with `needs-human-attention`) is the millwright's to pick up. The
+millwright binary reads it as approved and offers only `person` and `ask`:
+its `tehas:ready` would build the unrefined request, and its own
+`tehas:refine` starts nothing outside an epic made ready. So what it may do on a refine is:
+
+- read why the session stopped (the bot's last comments,
+  `industry-millwright issue <n> --comments`; `planning.md`);
+- ask the owner one named question when a choice holds it (the request
+  reads two ways, a part is the owner's to decide);
+- hand it to the owner in the chat with its link and the one step to take:
+  apply `tehas:refine` again (a planner failure, exit 40), change the
+  request first (`draft-invalid`, a body the planner cannot ground), or
+  change a people-only file (`triage.md`, "Where each verdict goes");
+- once the session filed, read the filed issue and ask the owner's
+  `tehas:ready` for it, as for any issue a person has not approved.
+
+Never leave a failed refine parked with no word: every pick-up ends in a
+filed issue or a named ask.
+
+## Epics made ready
+
+An epic is an issue with open sub-issues. The dispatcher never starts one:
+it takes the `tehas:ready` off, comments "Tehas took `tehas:ready` off this
+issue and started nothing ... An epic is never started", and starts nothing
+(tehas `host/docs/operating.md`). List the open ones it declined:
+
+    industry-millwright epics
+
+The verb prints each open epic whose approve mark moved, one event a line:
+`#<n> approved by=<login> at=<ISO> <title>`, or the same with `set back`.
+The epic was made ready when its last approve came from an account in
+`TEHAS_ALLOWED_LABELERS` and the bot took the label off after it. It is
+taken up when `mw-mem act` already holds an `epic` action on it at or after
+that label. A ready from anyone else, the millwright's own
+included, asks for nothing.
+
+The parts are the sub-issues, in `factory chain` order. A part is planned
+when its body is a cycle's issue (`writing-issues.md`: Deliverables with
+paths, Acceptance criteria). One that is not is planned as `planning.md`
+says: its body made the brief, then `tehas:plan`, and **Update this issue**
+answered when the draft is right (a reply with its number, or `update`), so the plan becomes the part's text and no
+second issue is filed. Then `tehas:ready`, with a blocked marker only when
+the part needs an earlier part's merged code: it names those parts and says
+why (`references/epics.md`, step 2).
+
+Where the factory sets `TEHAS_MILLWRIGHT_EPICS=on`, an allowed labeller's
+`tehas:ready` on an epic approves its open sub-issues for the millwright.
+The millwright's own `tehas:ready` on such a part starts its first cycle,
+and its `tehas:plan` a planning session, when an allowed account or tehas
+itself wrote the part and last changed its title and text, and nobody else
+changed them since. The start is recorded as the person's label on the
+epic. While the factory's store is busy the part waits with the label on.
+Without the setting the millwright's ready starts no part, and its
+`tehas:plan` makes each turn ask a person. What the millwright may not
+start goes to the owner: one ask per epic, a row per part with its link and
+the label to apply (`tehas:plan` or `tehas:ready`).
+
+## Words
+
+| SKILL.md says | tehas says |
+| --- | --- |
+| run | cycle |
+| stop, park | handoff with a cap (`needs-human-attention`, often `tehas:question`) |
+| approve, queue | the label `tehas:ready`, applied by an account in `TEHAS_ALLOWED_LABELERS`; `tehas:refine` from such an account approves too, for a refining session |
+| in review | an open PR from `feature/issue-<n>-*` that closes the issue |
+| owns the issue | `tehas:running` |
+| block | `tehas:blocked` plus `<!-- tehas:blocked by=12,34 -->` in a comment |
+| refresh | a cycle that brings a conflicting cycle PR up to the default branch, in its own lane: industry asks, the factory runs it |
+| stuck | a cycle PR with no cycle running whose issue carries `needs-human-attention` |
+
+## Facts that drive everything
+
+- **A cycle sees only the issue title and body.** Comments never reach it,
+  a millwright marker comment included.
+- **The label approves the body as it is at labelling time.** Edit the body,
+  then label. A person's `tehas:refine` approves the same way (see "A
+  person's refine"). The dispatcher reads label events and checks who applied the
+  label; a label that is already there makes no event. To re-approve, remove
+  `tehas:ready` first, then add it.
+- Test for a label with `any(.labels[].name; . == "tehas:running")`, never
+  `index(...)` on the list: it answered "running" for an issue that was not,
+  and a chain of edits then skipped the body but kept the relabel.
+- `tehas:ready` from an allowed labeller starts a fresh cycle whatever other
+  labels the issue carries.
+- The dispatcher starts the ranked ready issues in the start order, then
+  refreshes, then other ready issues lowest number first; with `--only`,
+  which the workshop sends with every order it sends, ready issues outside
+  the order wait, and with no order in force tehas starts them by its own
+  rule. The
+  order never starts an issue on its own: it still needs `tehas:ready` from
+  an allowed account.
+- **Blocking:** the `by=` marker is read only from a **comment** by an allowed
+  account. In the body it is ignored and the issue waits for good. The
+  blocker numbers are issues; the issue starts when they close.
+  When shaping or re-checking a blocked issue, put the marker in a comment,
+  wrapped as `<!-- tehas:blocked by=12,34 -->`, and delete any copy in the body.
+- A native "blocked by" link to an open issue holds too, with or without
+  `tehas:blocked`, and the queue shows it as a wait. An old link holds after
+  the marker moves on: remove it on GitHub when it no longer applies.
+- **A requeue after a park needs a changed body.** The dispatcher holds it
+  ("hold #n: its last cycle parked on <cap> and the body has not changed
+  since"), even when the cause is gone. The edit ends the approval, so the
+  requeue is the owner's: propose a one-line resume note that names what
+  changed (the fix that merged), then hand the issue to the owner in the
+  chat with its link (see "Who starts a cycle").
+- The blocked marker's numbers may be pull requests: the dispatcher reads
+  each with `issueOrPullRequest`, and a merged one counts as closed. Block
+  parked issues on the fix's pull request itself, and they start the poll
+  after it merges (#727, #740).
+- The workshop's ranking puts an epic's chain in order, and a part joins
+  the start order once what its marker names closes. The order alone holds
+  no part back. The workshop retracts a "blocked by" link it wrote that no
+  marker names any more, so dropping a part from a marker frees it.
+- A cycle's pull request opens as a draft and is marked ready only when its
+  review ends cleanly. When the review's fix step fails (`lens-fix-*`,
+  `step-failed:lens-fix`), it stays a draft, though CI and the adversarial
+  gate may be green (#748, #749, #753). Before tehas#821 the refresh never
+  took a draft, so a draft that conflicted after other merges stayed
+  conflicting (#759). A review lane that ends at its
+  30-min bound with no verdict (`review-incomplete`) leaves it a draft too.
+  Flag it to the owner: mark it ready, or rebase it. Where the factory's
+  notes let the millwright mark such a draft ready itself, the caps in
+  SKILL.md ("Feed the line") decide which drafts it may take.
+- `tehas:question` hides an issue from refine and plan. A handoff applies it
+  with `needs-human-attention`. Taking `tehas:question` off an issue in
+  review is the owner's call (the auto mode refused it).
+- The refresh takes a draft and a handed-off pull request alike since
+  tehas#821 (fixes tehas#817, 2026-10-26), and its start takes
+  `needs-human-attention` and `tehas:question` off the issue. Industry asks
+  for a refresh while it conflicts; the factory starts it on its next poll.
+  It takes the bot's pull requests whose issue carries
+  `tehas:awaiting-merge` or `needs-human-attention` and no `tehas:running`,
+  and only when the pull request is the one open pull request that closes
+  the issue. The dispatcher
+  then drops it for reasons GitHub mostly does not show: a refresh of it
+  that parked (never retried on its own), its cap, a changed body. Industry
+  asks again when the head or the labels change, and every 10 minutes while
+  they do not: `tehas refresh --pr N` declines one it does not take with
+  its reason, and industry logs that reason. A failed ask is made at each
+  read, and after three failures hourly, with one warning. `industry status`
+  shows each factory's asks, and warns when the factory's own refresh hold
+  (`demand.refreshHold`) lasts an hour. It asks for none while the pull
+  request's paths meet an issue that runs or that the start order lets
+  start, and says so (`refreshes.held`, #824).
+- So a conflict industry asked for at its head, that the factory took or
+  declined `MW_STALE_HOURS` ago or more and that still conflicts, is one the
+  refresh did not resolve. `factory stale` reads the asks from `industry
+  status --json` through `MW_GATE` and marks it `takeover=yes` unless
+  `tehas:refreshing` says a refresh is queued, another open pull request
+  closes the issue (`also=`) or the issue is closed (`closed=yes`: its work
+  landed another way, so the pull request is a person's to close), and
+  `millwright-brainstorm` resolves its
+  conflicts on a new branch. With no gate, or no answer from it, `factory
+  stale` says so on standard error and marks none. Once that branch's pull request is open the refresh leaves the old
+  one alone, and `factory stale` reads it `also=<new>`, `takeover=no`.
+  `factory stale` reads the stopped
+  (`needs-human-attention`) and questioned (`tehas:question`) issues with no
+  open pull request, and the bot's pull requests from `feature/issue-<n>-*`;
+  an issue with `tehas:running` is never stale. Industry asks for a refresh
+  only while the issue carries `tehas:awaiting-merge` or
+  `needs-human-attention`, so a pull request whose issue carries only
+  `tehas:question` is never `takeover=yes`. An answer that lacks a list or a
+  field the read asks for exits 2 and prints nothing, so no `stale pull`
+  line means no stale pull request only when the exit is 0.
+- A question asked by an account whose comments are hidden is invisible to
+  the dispatcher ("its question is not among the last 100 comments").
+- A planning session open on an issue blocks cycles on it ("a planning
+  session is open on it; end it first").
+- `Closes #n` in a part a person wrote by hand may not have fired: GitHub
+  closes only what a merged pull request's own text links. Before you count
+  such a part done, check the issue's own state.
+
+## Pull request state labels
+
+A factory pull request carries the state label of its linked issue, by the
+same name (tehas-industry#1004):
+
+- `tehas:running` while the linked issue carries it;
+- `needs-human-attention` when no cycle runs and the linked issue carries it;
+- `tehas:awaiting-merge` when the linked issue carries it: only the merge is
+  left;
+- none of the three otherwise. A refresh alone adds nothing: the pull request
+  carries `tehas:refreshing` already.
+
+`factory titles` puts the one wanted on and takes the other two off; any other
+label on the pull request is left. `is:pr is:open label:tehas:awaiting-merge`
+is the owner's merge queue. Every label search in tehas and industry is over
+issues only, so the same names on a pull request are not counted as issues.
+
+The `WIP: ` / `HALT: ` / `STUCK: ` title prefixes these replace are only taken
+off, never written. A title that is nothing but a prefix is a `left` line.
+
+It holds only for the factory's own pull requests: head `feature/issue-<n>-*`,
+author the account `MW_FACTORY_LOGIN` names (told by its id, never by the
+login's text), closing issue `<n>`. A person's is never touched.
+A cycle's pull request that does not close the issue its branch names is a
+`left` line: its state is not known, so nothing is written. When `tehas api`
+cannot be read, or is of another repository, the verb writes nothing.
+
+The verb writes through tehas's ports (a mark on or off the pull request,
+and its title). It writes as the chat's account. Who may start a cycle does
+not come into it.
+
+The labels follow the issue only as often as the verb runs, once a pass. Read
+the state from `factory stuck`, which goes by the issue's labels. A pull
+request with no state label is not one that is merged: `industry-millwright
+change <n>` says that, with `state=merged`.
+
+## Asking the factory to finish
+
+A stopped cycle whose change is done, with its failure outside it, is the
+factory's to finish: the millwright never moves the work out of the
+factory's files. Every tehas industry supports (2.x) opens the pull
+request itself: an ask on the issue has the poll run
+`tehas-cycle finish`, which pushes the kept workspace's commits to
+`finish/issue-<n>` and opens a draft (tehas `host/docs/api.md`, "The finish
+ask", and `host/docs/operating.md`, "Finishing a stopped cycle").
+
+Ask only when all of these hold:
+
+- The factory's `tehas api` lists the feature `finish`. Read it as
+  `titles` does: over SSH `tehas api --json`, in the chat through industry's
+  gate, `ssh $MW_GATE factory api <project>`. Without an answer, or without
+  the feature, do not ask:
+  a factory that lacks it leaves the comment and the label alone. Hand the
+  issue to the owner with its link.
+- The change is done and the failure is outside it, by the rule of
+  `SKILL.md`'s "Unstick a stopped run". Read it from `park-evidence` (the
+  cap, the cause, the failing check lines), the issue's declared paths and
+  CI on the default branch. The chat runs no tests and the branch is not
+  served, so a case that needs a local run or the branch's diffstat to
+  settle is not met: hand it to the owner. A failing test in the change's
+  own files is never outside.
+- The issue has no open pull request, the draft `review-incomplete` leaves
+  included, and no cycle of it is running (`status`).
+- A person approved a cycle of the issue, the body is the one they
+  approved, and nobody outside `TEHAS_ALLOWED_LABELERS` changed the title
+  or text since. `reserved is <issue>` exiting 0 or 2 stops the ask too.
+
+The ask is a comment (`industry-millwright comment <n> <file>`), then the
+label, from the same login:
+
+```
+<!-- tehas:millwright issue=<n> action=finish -->
+<why the failure is outside the change, one or two plain sentences>
+```
+
+The first line is the marker alone, with the issue's own number. The reason
+follows and goes into the draft's body as written, so name the cap, the
+failing lines and why they are not the change's; an empty reason is
+refused. Then, within ten minutes, `industry-millwright mark <n>
++tehas:finish`. Never edit the comment after: the poll reads only the
+asker's newest marked comment that nobody edited after the label.
+
+`tehas:finish` is made by `tehas labels` on the factory's repository, which
+is the owner's to run. When the label is missing, the verb refuses: do not create
+it, tell the owner.
+
+The next poll takes the label off and answers with one comment of the bot's:
+
+- `<!-- tehas:finish issue=<n> result=opened -->` and the draft's URL. The
+  draft says its gate did not pass. Give the owner its link; from here
+  "Feed the line" and "Stuck pull requests" decide, as for any draft.
+- `<!-- tehas:finish issue=<n> result=refused -->` and one line of why: no
+  kept workspace or branch, no commit of its own, an open pull request, a
+  rebase that conflicts, a cycle running, no marked comment, or no
+  person's approval of the text as it is. Do not ask again until that has changed; a new ask is
+  a new comment and the label again. Hand the issue to the owner otherwise.
+- No answer and the label still on: the poll could not read the ask and
+  waits. Leave it; `decisions` shows `wait #<n>: tehas:finish waits: ...`.
+  An ask from an account the factory does not allow is ignored with the
+  label left on: take it off and hand the issue to the owner.
+
+`decisions` answers each ask taken as the decision `finish`. Record it with
+`mw-mem case add <n> <cap> "<cause>" "finish asked" "<the reply's URL or
+why>"`.
+
+## Settings as loaded
+
+When the factory fails closed, check what its settings resolve to:
+
+```
+ssh ... '<host>' 'source ~/tehas/env.sh; echo "repo=$TEHAS_REPO labellers=$TEHAS_ALLOWED_LABELERS"'
+```
+
+Name each setting you print, as above. A loop over `TEHAS_*` or
+`PI_ENSEMBLE_*` prints the model keys (`TEHAS_MODEL_KEY_<provider>`).
+
+The settings file is `~/.config/tehas/instance/instance.env` on the host.
+Never write to it. If it is wrong, write the restore command for the owner.
+
+## Load
+
+Read the load with `nproc` and `cat /proc/loadavg` on the host, and each
+running cycle's `/tmp` with `docker exec <container> df -h /tmp`
+(`docker ps` names them). On 2026-10-29 each container could use 47 of the
+host's 48 CPUs and had a 4.4 GB tmpfs `/tmp`; most stops after that
+evening's resize were time limits and flakes from this, not from
+the issues. A CI runner on the factory's own hypervisor times out under
+load; the factory's notes name it. Rerun its failed jobs before reading the
+failure.
+
+With `MW_REACH=mcp` there is no shell on the host and no MCP tool for the
+load yet. Say "load not read" in the report, and treat a gate or CI timeout
+as possibly load until a rerun passes or fails again.
+
+## Refusals seen
+
+Agent harnesses have refused: a merge, editing bot comments, writes to
+host files over ssh, deleting remote branches without the owner's explicit
+word. Under auto mode on 2026-10-26, also: taking a label off an issue in
+review, closing a pull request or an issue (even superseded ones), and
+removing a host's workspaces by exact path, though each had been checked.
+On 2026-10-29 a local `rm -rf` of a worktree path that did not exist, put
+before `git worktree add`, was refused: leave it out and let the add fail
+when the path is taken.
+Prepare the command, say why it is safe, and give it to the owner to run with
+`!`. Pushing to a cycle's branch was refused too, but pushing a new branch was
+not: when a cycle's pull request needs a commit (a conflict fix, a test fix),
+put its commits and yours on a new branch and open a pull request from it that
+closes the issue (#857 for #852). The old one closes when the new one merges
+its commits.
+
+Use that new branch when a handed-off pull request conflicts with the
+default branch and its refresh parked. Industry asks for the refresh and the
+factory runs it, but the refresh rebuilds the cycle's
+workstreams on the new base, and their commits did not cherry-pick there, so
+it parked `consolidated-verify-conflict` both times (#744, #838), while
+merging the default branch into the commits took minutes (#1085). A clean
+merge can still conflict in meaning: #1085 merged clean and failed a usage
+test, because both sides grew a header that a fixed line range prints. Run
+the tests of the files both sides changed. A cycle that stops with its change
+done: see "Asking the factory to finish". Keep the bash at or under its
+ceiling, which the default branch may have lowered since the cycle ran. A bare
+`tehas pause` pauses the factory; it is not a read of the pause flag (`tehas
+status` shows it). One was run by mistake on 2026-10-29 and resumed at once.

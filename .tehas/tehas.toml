@@ -1,0 +1,20 @@
+# How this repository is kept, for the tehas system. Each table has one
+# owner. std5's coding standard puts skills repositories out of scope
+# (std5/coding.md section 1); AGENTS.md says which parts of std5 this
+# repository keeps all the same.
+[standard]
+url = "https://github.com/tehas-app/tehas-standard"
+version = "std5"
+
+# The toolchains this repository builds with. It builds nothing: its
+# scripts are shell, checked by shellcheck, and its own checkers are
+# Python 3.11 scripts. So no toolchain is listed.
+[platform]
+
+[checks]
+# What this repository vendors from the standard at this version, and
+# each file's sha256 (coding standard v2.1 section 4.3). Written by
+# tehas-standard's tools/dot_tehas.py; never edited by hand.
+profiles = []
+
+[sha256]

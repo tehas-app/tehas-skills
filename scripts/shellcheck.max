@@ -1,0 +1,19 @@
+# The most shellcheck findings each shell script may have, read by
+# scripts/check_shell.py in the `types` job. One `path count` line each.
+# A script not listed may have none: new code is clean from its first
+# commit. A count only falls: when a script has fewer, lower its line.
+#
+# The lines below are the millwright scripts copied byte for byte from
+# tehas-industry at tag v2.2.0-beta.4 (SOURCE.md), measured with
+# shellcheck 0.11.0 at its default severity before the copy. They are
+# fixed in tehas-industry or in a later copy, never by editing the copy.
+# Most are SC1091: shellcheck cannot follow `. "$(dirname "$0")/mw-env.sh"`.
+skills/millwright/scripts/approvals 1
+skills/millwright/scripts/audit-agent 2
+skills/millwright/scripts/factory 1
+skills/millwright/scripts/file-issue 1
+skills/millwright/scripts/mw-mem 2
+skills/millwright/scripts/queue 1
+skills/millwright/scripts/release 1
+skills/millwright/scripts/reserved 1
+skills/millwright/scripts/test.sh 10

@@ -1,0 +1,4 @@
+# The checkers CI installs, pinned exactly. shellcheck-py ships the
+# shellcheck binary of the version it names.
+mypy==1.19.1
+shellcheck-py==0.11.0.1

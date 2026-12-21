@@ -5,7 +5,7 @@ they can be updated without a core release.
 
 Today it holds the millwright's ten skills under `skills/`, copied byte
 for byte from tehas-industry v2.2.0-beta.4. [SOURCE.md](SOURCE.md) names
-where they came from and lists every file with its sha256; CI fails when
+where they came from and lists every file with its sha256 and executable bit; CI fails when
 the tree differs from it. A change to a skill is made in tehas-industry
 and comes here by a new copy of a released tag. tehas-industry still
 ships its own copy; nothing makes these the default of any industry yet.

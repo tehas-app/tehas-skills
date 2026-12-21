@@ -1,0 +1,126 @@
+# The release of a tag vX.Y.Z, vX.Y.Z-alpha.N, -beta.N or -rc.N: the
+# checks and the compat legs again on the tagged commit, then a GitHub
+# release with the tarball of skills/, its .sha256 and compat.toml. A tag
+# with a hyphen is a pre-release. A pre-alpha (-alpha.0.N) is a git tag
+# alone and starts no release (std5/repository.md section 7).
+#
+# The owner or the programme manager tags, and approves the run in the
+# `release` environment. The notes are notes/<tag>.md in the tagged
+# commit. No secret is used beyond the run's own token.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "!v*-alpha.0.*"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    outputs:
+      tags: ${{ steps.tags.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install the pinned checkers
+        run: python -m pip install -r scripts/requirements-ci.txt
+      - name: The tag is a release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[1-9][0-9]*)?$ ]]; then
+            echo "release: $TAG is not vX.Y.Z, vX.Y.Z-alpha.N, -beta.N or -rc.N" >&2
+            exit 1
+          fi
+      - name: types and docs
+        run: |
+          python scripts/check_shell.py
+          mypy --strict --python-version 3.11 scripts
+          python -m unittest discover -s scripts -p '*_test.py'
+          python scripts/check_docs.py
+          python scripts/check_source.py
+      - name: The notes, and compat.toml with them
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ ! -f "notes/$TAG.md" ]; then
+            echo "release: no notes/$TAG.md in the tagged commit" >&2
+            exit 1
+          fi
+          python scripts/check_compat.py --notes "notes/$TAG.md"
+      - name: The shape of the notes (std5/repository.md section 7)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          git fetch --quiet --tags origin
+          previous=$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-alpha.0.*' "$TAG^" 2>/dev/null || true)
+          if [ -z "$previous" ]; then
+            echo "The first release: no previous tag, so the notes are read in review"
+            exit 0
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/release_notes.py" \
+            https://raw.githubusercontent.com/tehas-app/tehas-standard/std5/tools/release_notes.py
+          python -I "$RUNNER_TEMP/release_notes.py" --tag "$TAG" --previous "$previous" --repo "$REPO" "notes/$TAG.md"
+      - id: tags
+        run: echo "tags=$(python scripts/check_compat.py --matrix)" >> "$GITHUB_OUTPUT"
+
+  compat:
+    needs: checks
+    if: needs.checks.outputs.tags != '[]'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: true
+      matrix:
+        core: ${{ fromJSON(needs.checks.outputs.tags) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install minisign
+        run: sudo apt-get update -q && sudo apt-get install -y -q minisign
+      - name: The leg of ${{ matrix.core.repo }} ${{ matrix.core.tag }}
+        env:
+          CORE_REPO: ${{ matrix.core.repo }}
+          CORE_TAG: ${{ matrix.core.tag }}
+        run: scripts/compat-leg.sh "$CORE_REPO" "$CORE_TAG" "$RUNNER_TEMP/compat"
+
+  release:
+    needs: [checks, compat]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: The tarball, its .sha256 and compat.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release-tarball.sh "$TAG" "$RUNNER_TEMP/out"
+      - name: The release
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=()
+          case "$TAG" in
+            *-*) pre=(--prerelease --latest=false) ;;
+          esac
+          out=$RUNNER_TEMP/out
+          gh release create "$TAG" --verify-tag --title "tehas-skills $TAG" \
+            --notes-file "notes/$TAG.md" "${pre[@]}" \
+            "$out/tehas-skills-$TAG.tar.gz" "$out/tehas-skills-$TAG.tar.gz.sha256" \
+            "$out/compat.toml"

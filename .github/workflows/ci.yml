@@ -44,3 +44,5 @@ jobs:
         run: python -m unittest discover -s scripts -p '*_test.py' -v
       - name: Links, front matter and named files
         run: python scripts/check_docs.py
+      - name: skills/ is the copy SOURCE.md names
+        run: python scripts/check_source.py

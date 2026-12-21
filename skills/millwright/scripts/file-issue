@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Files a finding about any component in the backlog, the one repository the
+# millwright may open issues in. A person triages it from there: a component's
+# own tracker may be public, and a finding may be a security problem.
+#
+# Usage: MW_FACTORY=<name> file-issue <verb> [args]
+#   search <words>                       open and closed issues matching the
+#                                        words, in the backlog and in every
+#                                        component's repository
+#   new <component> <severity> <title> <body-file> [security]
+#                                        files one issue in the backlog;
+#                                        prints its URL. security adds
+#                                        that label, for triage's rule
+#   comment <backlog-issue> <body-file>  comments on one backlog issue; it
+#                                        never writes anywhere else
+#   visibility <component>               prints private or public: private
+#                                        only when GitHub answers a plain
+#                                        "private": true for its repository
+# Severity: critical, high, medium or low.
+#
+# Settings, beside the common ones (scripts/mw-env.sh):
+#   MW_BACKLOG=owner/name        where new issues go
+#   MW_COMPONENTS="name=owner/repo ..."
+#                                the components a finding can be about; the
+#                                repository is only searched and its
+#                                visibility read, never written.
+#                                "name=-" for one with no repository.
+# Exit: 0 done; 1 the code host failed; 3 an open backlog issue has this title;
+#   64 bad usage; 65 the title, the body or the search words look like they
+#   hold a token or key; 77 new or comment
+#   from an audit's agent (MW_AUDIT set), which files nothing; 78 settings missing
+#   or malformed, the backlog is one of the components' repositories, or
+#   industry-millwright is not on PATH.
+#
+# The rules live in industry-millwright file-issue, with Rust tests
+# (crates/millwright/tests/it/file_issue.rs). This script loads the settings.
+set -uo pipefail
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+command -v industry-millwright >/dev/null || { echo "millwright: file-issue needs industry-millwright on PATH" >&2; exit 78; }
+exec industry-millwright file-issue "$@"

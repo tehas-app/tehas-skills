@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# The queue's order of the configured factory, kept by industry-workshop. This
+# is the only way to change it: on each sync industry-workshop
+# sends its queue rule's ranking to the factory with
+# `tehas order set --issues <list> --only`, so a ready issue it leaves out
+# waits.
+#
+# Usage: MW_FACTORY=<name> queue               read the queue
+#        MW_FACTORY=<name> queue '<move json>'  make one move, then read it
+#        queue --help                          the forms and every move's shape
+# Exit: industry-workshop's; 64 an argument that is not a move; 78 settings
+# missing or industry-workshop not on PATH.
+set -uo pipefail
+usage='usage: queue               read the queue: one line of JSON with order,
+                            view, next (what the queue picks next, in order),
+                            paused, generatedAt and age
+       queue <move json>   make one move, then read the queue. A move is one of
+                             {"kind":"pin","pin":{"issue":9},"at":0}
+                             {"kind":"pin","pin":{"epic":1},"at":0}
+                             {"kind":"unpin","pin":{"issue":9}}
+                             {"kind":"epic","epic":1,"at":0}
+                             {"kind":"loose","issue":9,"at":0}
+                           "at" counts from 0; past the end is last'
+# Only the shape of the call is checked here; industry-workshop reads the move.
+case $# in
+  0) ;;
+  1) [ "$1" = --help ] && { echo "$usage"; exit 0; }
+     [[ $1 =~ ^[[:space:]]*\{ ]] || { echo "millwright: queue takes a move as JSON, not '$1'" >&2; echo "$usage" >&2; exit 64; } ;;
+  *) echo "$usage" >&2; exit 64 ;;
+esac
+# shellcheck source=mw-env.sh
+. "$(dirname "$0")/mw-env.sh"
+mw_load || exit
+command -v industry-workshop >/dev/null || { echo "millwright: queue needs industry-workshop on PATH" >&2; exit 78; }
+exec industry-workshop queue "$MW_FACTORY" "$@"

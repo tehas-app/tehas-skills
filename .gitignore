@@ -1,0 +1,4 @@
+# Python byte code and the type checker's cache, made by the checks.
+__pycache__/
+*.pyc
+.mypy_cache/

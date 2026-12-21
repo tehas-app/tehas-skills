@@ -1,0 +1,13 @@
+# The tehas cores the `compat` job runs against, read by
+# scripts/fetch-core.sh. One line each:
+#   <repo> <key path> <public key> <names>
+# <key path> is where the core publishes its minisign public key, at each
+# tag; <public key> is that key. fetch-core.sh checks a release's
+# signature against the key here, and reads the key the core publishes at
+# the tag too, and stops when the two differ: a new key is taken only by a
+# change to this file. <names> are the names the core's linux x86_64
+# package goes by, newest first, comma-separated: the package is
+# <name>-<tag>-linux-x86_64.tar.gz, and its signature's trusted comment is
+# `<name> <tag> <file>`, compared whole.
+tehas-app/tehas-industry deploy/minisign.pub RWTyiIpr7n8pMvilZm9foZBFAh1WzqZhuKSmHvN55msS4+pNfml9KMw1 industry
+tehas-app/tehas-factory host/release/minisign.pub RWSKGt+bGUcf/pFFK6N3AH4IsoKXMavxd+h5Es5pIZiM9H87h949SG12 tehas-factory,tehas

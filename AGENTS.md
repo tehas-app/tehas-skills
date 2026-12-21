@@ -58,6 +58,9 @@ the CI job named `docs`:
   matter that gives `name` and `description`; and every file a `SKILL.md`
   names in a code span (a relative path that starts with `../` or with a
   folder beside the `SKILL.md`) is here.
+- `scripts/check_source.py`: `skills/` is, byte for byte, the copy that
+  `SOURCE.md` names: every file is in its table with its sha256, and no
+  other file is in the tree.
 - The tests of the checkers, `scripts/*_test.py`.
 
 The standard line for hand-offs:
@@ -70,7 +73,11 @@ python3 -m unittest discover -s scripts -p '*_test.py'
 mypy --strict --python-version 3.11 scripts
 python3 scripts/check_shell.py
 python3 scripts/check_docs.py
+python3 scripts/check_source.py
 ```
+
+The millwright's own tests run with a released `industry-millwright`:
+`scripts/test-skills.sh <industry-millwright>`.
 
 ## Hard rules
 

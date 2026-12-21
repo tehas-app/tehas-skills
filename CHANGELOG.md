@@ -13,3 +13,5 @@ of each release are on the repository's
 - `skills/` holds the millwright's ten skills, copied byte for byte from tehas-industry v2.2.0-beta.4; `SOURCE.md` lists each file with its sha256, and the `docs` job checks the tree against it
 - `scripts/test-skills.sh` runs the millwright's own tests with a released `industry-millwright`
 - `compat.toml` says which cores the skills work with: tehas-industry v2.2.0-beta.4 and tehas-factory v2.2.0-beta.3 tested, each on its 2.2 line; the `docs` job checks its rules
+- CI's `compat` job runs the skills against each tested core release, downloaded from GitHub and checked by its sha256 and minisign signature
+- A release tag publishes the skills as a tarball with its sha256, and `compat.toml`; a tag with a hyphen is a pre-release

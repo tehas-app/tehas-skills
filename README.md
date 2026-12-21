@@ -44,8 +44,21 @@ call:
   `tested-by = "fixtures"` with its tags in `fixtures`, and does not
   count as tested.
 
-`scripts/check_compat.py` checks these rules in CI. In 2.3, `industry
-host upgrade` will refuse a pin that does not match the installed core.
+`scripts/check_compat.py` checks these rules in CI. CI's `compat` job
+runs the skills against each tag in `tested`: it downloads the core's
+public release, checks its sha256 and its minisign signature against the
+key the core publishes, and then runs the millwright's tests with the
+released tehas-industry, or the adapter's read verbs over MCP against the
+released tehas-factory's own MCP server on a fixture store. In 2.3,
+`industry host upgrade` will refuse a pin that does not match the
+installed core.
+
+## Releases
+
+Each release tag gets a GitHub release with `tehas-skills-<tag>.tar.gz`
+(the skills, `SOURCE.md` and `compat.toml` under one top folder), its
+`.sha256`, and `compat.toml`. A tag with a hyphen, such as
+`v1.0.0-alpha.1`, is a pre-release.
 
 ## Not here
 

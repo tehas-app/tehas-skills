@@ -25,7 +25,9 @@ Kept:
   the CI job named `types`:
   - Shell: every shell script (a `.sh` file, or a file whose `#!` names
     sh, bash, dash or ksh) is checked by `shellcheck`, pinned at 0.11.0,
-    at its default severity, by `scripts/check_shell.py`.
+    at its default severity, by `scripts/check_shell.py`, with `--norc`
+    and an empty `SHELLCHECK_OPTS`. A `.shellcheckrc` anywhere in the
+    tree is a fault.
   - `sh-escape`, a `# shellcheck disable` line, is max 0 in new code. The
     scripts copied from tehas-industry are counted as a ratchet in
     `scripts/sh-escape.max`, and their shellcheck findings in
@@ -54,13 +56,21 @@ std5 has no checker for markdown, so this repository has its own, run in
 the CI job named `docs`:
 
 - `scripts/check_docs.py`: every relative link in every `.md` file points
-  at a file or folder that is here; each `SKILL.md` opens with a front
-  matter that gives `name` and `description`; and every file a `SKILL.md`
-  names in a code span (a relative path that starts with `../` or with a
-  folder beside the `SKILL.md`) is here.
+  at a file or folder that is here, inside the repository; each
+  `SKILL.md` opens with a front matter that gives `name` and
+  `description`; and every file a `SKILL.md` names in a code span (a
+  relative path that starts with `../` or with a folder beside the
+  `SKILL.md`) is here, inside the repository.
 - `scripts/check_source.py`: `skills/` is, byte for byte, the copy that
-  `SOURCE.md` names: every file is in its table with its sha256, and no
-  other file is in the tree.
+  `SOURCE.md` names: every file is in its table with its sha256 and its
+  executable bit, and no other file is in the tree.
+- `scripts/check_compat.py`: `compat.toml` keeps its rules: its
+  `[source]` is SOURCE.md's; each core's `tested` tags lie in its `works`
+  range, and `works` stays on the minor line of `tested` (`<2.3.0` leaves
+  out 2.3.0's pre-releases); a leg run only on fixtures is marked
+  `tested-by = "fixtures"` and does not move `tested`, and a core with no
+  `tested` tag claims no `works`. compat.toml must be here once `skills/`
+  or SOURCE.md is. Only a green `compat` run moves `tested`.
 - The tests of the checkers, `scripts/*_test.py`.
 
 The standard line for hand-offs:
@@ -74,10 +84,35 @@ mypy --strict --python-version 3.11 scripts
 python3 scripts/check_shell.py
 python3 scripts/check_docs.py
 python3 scripts/check_source.py
+python3 scripts/check_compat.py
 ```
 
 The millwright's own tests run with a released `industry-millwright`:
 `scripts/test-skills.sh <industry-millwright>`.
+
+## The `compat` job
+
+CI's `compat` job runs one leg for each tag in a `tested` list of
+`compat.toml`: `scripts/compat-leg.sh <repo> <tag> <work dir>`, the same
+on a person's machine (it needs curl, minisign and Python 3.11).
+`scripts/fetch-core.sh` downloads the core's public release and checks
+its `.sha256`, and its `.minisig` against the key in
+`scripts/core-keys.txt`, which must be the key the core publishes at that
+tag. The industry leg runs the millwright's tests with the released
+`industry-millwright`; the factory leg starts the release's own MCP
+server on the loopback with the fixture store in
+`scripts/fixtures/factory-store` and runs the adapter's read verbs over
+MCP (`scripts/compat-factory.sh`).
+
+## Releases
+
+A tag `vX.Y.Z`, `vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N` starts
+`.github/workflows/release.yml`: the checks and the compat legs again,
+then, once the `release` environment is approved, a GitHub release with
+`tehas-skills-<tag>.tar.gz` (`scripts/release-tarball.sh`), its
+`.sha256` and `compat.toml`. A tag with a hyphen is a pre-release. The
+notes are `notes/<tag>.md` in the tagged commit, and say which cores were
+tested only on fixtures, if any. A pre-alpha tag starts no release.
 
 ## Hard rules
 

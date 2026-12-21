@@ -1,0 +1,1 @@
+{"status":"pass","output":"Taking work: one cycle is building","time":"@NOW@","checks":{"queue":{"queueAt":"@NOW@","inLine":2,"building":1,"inReview":0,"stopped":1},"cycles":[{"issue":7,"status":"running","step":"build","startedAt":"@NOW@"}],"pause":{"flag":null}}}

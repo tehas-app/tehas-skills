@@ -24,7 +24,7 @@ HEAD = (
     "| repository | `tehas-app/tehas-industry` |\n"
     "| tag | `v2.2.0-beta.4` |\n"
     f"| commit | `{COMMIT}` |\n\n"
-    "## Files\n\n| Path | sha256 |\n| --- | --- |\n"
+    "## Files\n\n| Path | mode | sha256 |\n| --- | --- | --- |\n"
 )
 
 
@@ -46,8 +46,9 @@ class Tree:
         with open(full, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def source(self, rows: dict[str, str], head: str = HEAD) -> None:
-        body = "".join(f"| `{path}` | `{digest}` |\n" for path, digest in rows.items())
+    def source(self, rows: dict[str, str], head: str = HEAD, run: tuple[str, ...] = ()) -> None:
+        body = "".join(f"| `{path}` | `{'x' if path in run else '-'}` | `{digest}` |\n"
+                       for path, digest in rows.items())
         self.write("SOURCE.md", head + body)
 
     def faults(self) -> list[str]:
@@ -74,6 +75,19 @@ class Copy(unittest.TestCase):
         now, was = sha("one!\n"), sha("one\n")
         self.assertEqual(tree.faults(), [
             f"skills/one/SKILL.md: its bytes differ from the copy: sha256 {now}, SOURCE.md says {was}"])
+
+    def test_an_executable_bit_not_as_listed_is_named(self) -> None:
+        tree = Tree(self)
+        tree.write("skills/one/scripts/run", "#!/bin/sh\n")
+        tree.write("skills/one/SKILL.md", "one\n")
+        run = os.path.join(tree.root, "skills/one/scripts/run")
+        rows = {"skills/one/SKILL.md": sha("one\n"), "skills/one/scripts/run": sha("#!/bin/sh\n")}
+        tree.source(rows, run=("skills/one/scripts/run",))
+        self.assertEqual(tree.faults(), ["skills/one/scripts/run: its mode differs from the copy: -, SOURCE.md says x"])
+        os.chmod(run, 0o755)
+        self.assertEqual(tree.faults(), [])
+        tree.source(rows)
+        self.assertEqual(tree.faults(), ["skills/one/scripts/run: its mode differs from the copy: x, SOURCE.md says -"])
 
     def test_a_file_not_listed_is_named(self) -> None:
         tree = Tree(self)
@@ -110,17 +124,17 @@ class Copy(unittest.TestCase):
 class Rows(unittest.TestCase):
     def test_a_missing_origin_row_and_a_short_commit_are_named(self) -> None:
         head = HEAD.replace("| tag | `v2.2.0-beta.4` |\n", "").replace(COMMIT, "4c3e3a5")
-        src = check_source.parse(head + f"| `skills/a.md` | `{sha('a')}` |\n")
+        src = check_source.parse(head + f"| `skills/a.md` | `-` | `{sha('a')}` |\n")
         self.assertEqual(src.faults, ["SOURCE.md: no `tag` row",
                                       "SOURCE.md: commit '4c3e3a5' is not 40 hex digits"])
         self.assertEqual(src.origin["repository"], "tehas-app/tehas-industry")
 
     def test_a_bad_sha256_a_double_and_a_path_outside_are_named(self) -> None:
         good = sha("a")
-        text = HEAD + (f"| `skills/a.md` | `{good}` |\n"
-                       "| `skills/b.md` | `abc` |\n"
-                       f"| `skills/a.md` | `{good}` |\n"
-                       f"| `skills/../x.md` | `{good}` |\n")
+        text = HEAD + (f"| `skills/a.md` | `-` | `{good}` |\n"
+                       "| `skills/b.md` | `-` | `abc` |\n"
+                       f"| `skills/a.md` | `-` | `{good}` |\n"
+                       f"| `skills/../x.md` | `-` | `{good}` |\n")
         src = check_source.parse(text)
         lines = len(HEAD.split("\n"))
         self.assertEqual(src.faults, [
@@ -128,6 +142,18 @@ class Rows(unittest.TestCase):
             f"SOURCE.md:{lines + 2}: skills/a.md: listed twice",
             f"SOURCE.md:{lines + 3}: skills/../x.md: not a file under skills/"])
         self.assertEqual(src.files, {"skills/a.md": good})
+
+    def test_a_bad_mode_and_a_row_without_one_are_named(self) -> None:
+        good = sha("a")
+        text = HEAD + (f"| `skills/a.md` | `-` | `{good}` |\n"
+                       f"| `skills/b.md` | `{good}` |\n"
+                       f"| `skills/c.md` | `755` | `{good}` |\n")
+        src = check_source.parse(text)
+        lines = len(HEAD.split("\n"))
+        self.assertEqual(src.faults, [
+            f"SOURCE.md:{lines + 1}: skills/b.md: not a row of path, mode and sha256",
+            f"SOURCE.md:{lines + 2}: skills/c.md: mode '755' is not x or -"])
+        self.assertEqual(src.modes, {"skills/a.md": "-"})
 
 
 class Main(unittest.TestCase):

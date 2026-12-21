@@ -73,6 +73,16 @@ class Links(unittest.TestCase):
         tree.write("docs/a.md", "[licence](/LICENSE) [gone](/NOTICE)\n")
         self.assertEqual(tree.faults(), ["docs/a.md:1: links to /NOTICE, which is not here"])
 
+    def test_a_link_that_leaves_the_repository_is_a_fault(self) -> None:
+        tree = Tree(self)
+        tree.write("outside.md", "")
+        root = os.path.join(tree.root, "repo")
+        tree.write("repo/README.md", "[a](../outside.md) [b](/../outside.md) [c](docs/../README.md)\n")
+        found, _ = check_docs.check(root)
+        self.assertEqual([str(f) for f in found], [
+            "README.md:1: links to ../outside.md, which leaves the repository",
+            "README.md:1: links to /../outside.md, which leaves the repository"])
+
     def test_images_reference_definitions_and_escaped_names_are_links(self) -> None:
         tree = Tree(self)
         tree.write("a b.md", "")
@@ -147,6 +157,24 @@ class Skills(unittest.TestCase):
         tree.write("skills/one/SKILL.md", SKILL_HEAD + "`crates/x/y.rs` `.github/` `/etc` `~/.ssh` "
                    "`references/<name>.md` `references/*.md` `a b/c` `tmp/`\n")
         self.assertEqual(tree.faults(), [])
+
+    def test_a_named_file_that_leaves_the_repository_is_a_fault(self) -> None:
+        tree = Tree(self)
+        tree.write("outside/SKILL.md", "")
+        root = os.path.join(tree.root, "repo")
+        tree.write("repo/skills/one/SKILL.md", SKILL_HEAD + "`../../../outside/SKILL.md`\n")
+        found, _ = check_docs.check(root)
+        self.assertEqual([str(f) for f in found], [
+            "skills/one/SKILL.md:7: names `../../../outside/SKILL.md`, which leaves the repository"])
+
+    def test_the_front_matter_names_no_file(self) -> None:
+        tree = Tree(self)
+        tree.write("skills/one/references/a.md", "")
+        tree.write("skills/one/SKILL.md", "---\nname: one\ndescription: Read `references/gone.md` first.\n---\n"
+                   "\n`references/a.md`\n")
+        found, tally = check_docs.check(tree.root)
+        self.assertEqual([str(f) for f in found], [])
+        self.assertEqual(tally.named, 1)
 
     def test_a_named_file_in_a_code_block_is_not_checked(self) -> None:
         tree = Tree(self)

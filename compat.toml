@@ -1,0 +1,26 @@
+# Which tehas cores this tehas-skills release works with. Read by
+# `industry host upgrade` in 2.3, and checked by scripts/check_compat.py.
+#
+# `tested` lists the core releases the `compat` job ran green, by tag; the
+# job is a matrix over them. A leg that ran only on fixtures goes in
+# `fixtures`, with `tested-by = "fixtures"`, and does not move `tested`.
+# `works` is a SemVer range on the minor line of `tested`, never wider;
+# a core with no tag in `tested` claims no `works`.
+schema = 1
+
+[source]                       # where the skills came from (SOURCE.md)
+repo = "tehas-app/tehas-industry"
+tag = "v2.2.0-beta.4"
+commit = "4c3e3a523edc58bce4581e4124224dbb87dfa513"
+
+[[core]]
+repo = "tehas-app/tehas-industry"
+works = ">=2.2.0-beta.4, <2.3.0"   # the beta.4 skills call beta.4's verbs
+tested = ["v2.2.0-beta.4"]
+needs = ["industry-millwright", "industry-mcp"]   # binaries the skills call
+
+[[core]]
+repo = "tehas-app/tehas-factory"
+works = ">=2.2.0-beta.3, <2.3.0"
+tested = ["v2.2.0-beta.3"]          # the release's own MCP server, on a fixture store
+reach = ["mcp"]                     # how the skills reach it: mcp, ssh

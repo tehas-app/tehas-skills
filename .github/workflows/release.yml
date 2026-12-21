@@ -47,6 +47,12 @@ jobs:
           python -m unittest discover -s scripts -p '*_test.py'
           python scripts/check_docs.py
           python scripts/check_source.py
+      - name: py-escape is 0
+        run: |
+          if grep -nE '#[[:space:]]*type:[[:space:]]*ignore|\bAny\b' scripts/*.py; then
+            echo "py-escape: # type: ignore or Any in scripts/; max 0" >&2
+            exit 1
+          fi
       - name: The notes, and compat.toml with them
         env:
           TAG: ${{ github.ref_name }}

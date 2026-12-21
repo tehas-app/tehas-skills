@@ -61,6 +61,11 @@ the CI job named `docs`:
 - `scripts/check_source.py`: `skills/` is, byte for byte, the copy that
   `SOURCE.md` names: every file is in its table with its sha256, and no
   other file is in the tree.
+- `scripts/check_compat.py`: `compat.toml` keeps its rules: its
+  `[source]` is SOURCE.md's; each core's `tested` tags lie in its `works`
+  range, and `works` stays on the minor line of `tested`; a leg run only
+  on fixtures is marked `tested-by = "fixtures"` and does not move
+  `tested`. Only a green `compat` run moves `tested`.
 - The tests of the checkers, `scripts/*_test.py`.
 
 The standard line for hand-offs:
@@ -74,6 +79,7 @@ mypy --strict --python-version 3.11 scripts
 python3 scripts/check_shell.py
 python3 scripts/check_docs.py
 python3 scripts/check_source.py
+python3 scripts/check_compat.py
 ```
 
 The millwright's own tests run with a released `industry-millwright`:

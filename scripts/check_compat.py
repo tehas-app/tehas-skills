@@ -31,24 +31,32 @@ The rules, each fault named:
 - A leg that ran on fixtures, not on the released core, does not move
   `tested`: its tags go in `fixtures`, and the core says
   `tested-by = "fixtures"`. `tested-by` is `"release"` (the default) or
-  `"fixtures"`; `fixtures` is given exactly when it is `"fixtures"`.
+  `"fixtures"`; `fixtures` is given exactly when it is `"fixtures"`. A
+  tag never stands in both `tested` and `fixtures`, and a core marked
+  `tested-by = "fixtures"` lists no tag in `tested`.
 - `works` is a SemVer range: a lower bound `>=V` or `>V` and an upper
-  bound `<V` or `<=V`, comma-separated, pre-releases named in full.
-  Every tag in `tested` and `fixtures` lies in it.
-- `works` never claims more than `tested` supports: the range lies on
-  one minor line `X.Y`, the line of a tag in `tested` (or, for a core
-  tested only on fixtures, in `fixtures`). Its lower bound is on `X.Y`,
-  its upper bound at most `<X.(Y+1).0`. A core with no tag in either
-  claims nothing.
+  bound `<V` or `<=V`, comma-separated, pre-releases named in full. An
+  upper bound `<X.Y.Z` leaves out the pre-releases of X.Y.Z too, so
+  `<2.3.0` does not let 2.3.0-beta.1 in. Every tag in `tested` and
+  `fixtures` lies in it.
+- `works` claims a range only on `tested` tags, never on fixtures: the
+  range lies on one minor line `X.Y`, the line of a tag in `tested`. Its
+  lower bound is on `X.Y`, its upper bound at most `<X.(Y+1).0`. A core
+  whose `tested` is empty claims no `works`: fixtures alone support
+  nothing.
 - `needs` and `reach` are lists of names; `reach` holds `mcp` or `ssh`.
 
+compat.toml must be here once `skills/` or SOURCE.md is: a copy of the
+skills says which cores it works with.
+
 With --matrix it prints, instead, the `tested` tags as JSON for the
-`compat` job: `[{"repo": ..., "tag": ...}, ...]`. With --notes FILE it
+`compat` job: `[{"repo": ..., "tag": ...}, ...]`, each one a tag that lies
+in its core's `works`. With --notes FILE it
 checks too that the release notes in FILE say so of each core tested
 only on fixtures: a line names its repo and the word `fixtures`.
 
-Exit status: 0 when compat.toml keeps the rules (or is not here), 1
-otherwise.
+Exit status: 0 when compat.toml keeps the rules (or neither it, `skills/`
+nor SOURCE.md is here), 1 otherwise.
 """
 
 from __future__ import annotations
@@ -112,6 +120,9 @@ class Range:
     high_inclusive: bool
 
     def holds(self, v: Version) -> bool:
+        if (not self.high_inclusive and not self.high.pre and v.pre
+                and (v.major, v.minor, v.patch) == (self.high.major, self.high.minor, self.high.patch)):
+            return False  # <X.Y.Z leaves out X.Y.Z's pre-releases
         lo, hi, k = self.low.key(), self.high.key(), v.key()
         above = k >= lo if self.low_inclusive else k > lo
         below = k <= hi if self.high_inclusive else k < hi
@@ -199,7 +210,19 @@ def check_core(n: int, core: dict[str, object]) -> list[str]:
                 faults.append(f"{where}: {key} {text!r} is not a release tag vX.Y.Z or vX.Y.Z-pre")
             else:
                 tags[key].append(v)
+    both = [t for t in lists["tested"] if t in lists["fixtures"]]
+    for text in both:
+        faults.append(f"{where}: {text} stands in both tested and fixtures; "
+                      "a fixtures leg does not move tested")
+    if by == "fixtures" and lists["tested"]:
+        faults.append(f"{where}: tested-by = \"fixtures\" and tested lists {', '.join(lists['tested'])}; "
+                      "a fixtures leg does not move tested")
     works = core.get("works")
+    if not lists["tested"]:
+        if works is not None:
+            faults.append(f"{where}: works {works!r} claims a range no tested tag supports "
+                          "(fixtures alone support nothing)")
+        return faults
     if not isinstance(works, str):
         faults.append(f"{where}: no works range")
         return faults
@@ -211,10 +234,8 @@ def check_core(n: int, core: dict[str, object]) -> list[str]:
         for text, v in zip(lists[key], found):
             if not r.holds(v):
                 faults.append(f"{where}: {key} {text} is not in works {works!r}")
-    support = tags["tested"] or tags["fixtures"]
-    if not support:
-        faults.append(f"{where}: works {works!r} claims a range no tested tag supports")
-    elif not any(on_line(r, v.line()) for v in support):
+    support = tags["tested"]
+    if support and not any(on_line(r, v.line()) for v in support):
         lines = ", ".join(sorted({f"{v.major}.{v.minor}" for v in support}))
         faults.append(f"{where}: works {works!r} reaches past the minor line of its tested tags ({lines})")
     return faults
@@ -275,6 +296,13 @@ def source_origin(root: str) -> dict[str, str] | None:
 
 def check(root: str) -> list[str]:
     if not os.path.isfile(os.path.join(root, MANIFEST)):
+        copied = []
+        if os.path.isdir(os.path.join(root, check_source.TREE)):
+            copied.append(f"{check_source.TREE}/")
+        if os.path.isfile(os.path.join(root, check_source.SOURCE)):
+            copied.append(check_source.SOURCE)
+        if copied:
+            return [f"{MANIFEST}: not here, and {' and '.join(copied)} {'are' if len(copied) > 1 else 'is'}"]
         return []
     doc = load(root)
     if isinstance(doc, str):
@@ -283,12 +311,20 @@ def check(root: str) -> list[str]:
 
 
 def matrix(doc: dict[str, object]) -> list[dict[str, str]]:
-    """The (repo, tag) pairs of every core's `tested` list."""
+    """The (repo, tag) pairs of every core's `tested` list, each a tag that
+    lies in the core's `works`."""
     out: list[dict[str, str]] = []
     cores = doc.get("core")
     for core in cores if isinstance(cores, list) else []:
-        if isinstance(core, dict) and isinstance(core.get("repo"), str):
-            for text in strings(core.get("tested", [])) or []:
+        if not isinstance(core, dict) or not isinstance(core.get("repo"), str):
+            continue
+        works = core.get("works")
+        r = parse_range(works) if isinstance(works, str) else None
+        if not isinstance(r, Range):
+            continue
+        for text in strings(core.get("tested", [])) or []:
+            v = tag(text)
+            if v is not None and r.holds(v):
                 out.append({"repo": str(core["repo"]), "tag": text})
     return out
 

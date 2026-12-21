@@ -39,10 +39,11 @@ call:
 - `tested`: the core releases, by tag, that CI ran the skills against
   and found green;
 - `works`: the SemVer range the release claims, never wider than the
-  minor line of `tested`;
+  minor line of `tested`; `<2.3.0` leaves out 2.3.0's pre-releases too;
 - a leg that ran only against fixtures, not a released core, is marked
   `tested-by = "fixtures"` with its tags in `fixtures`, and does not
-  count as tested.
+  count as tested: its tags never stand in `tested`, and a core with no
+  tag in `tested` claims no `works`.
 
 `scripts/check_compat.py` checks these rules in CI. CI's `compat` job
 runs the skills against each tag in `tested`: it downloads the core's

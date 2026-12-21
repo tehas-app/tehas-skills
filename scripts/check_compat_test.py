@@ -41,7 +41,6 @@ needs = ["industry-millwright", "industry-mcp"]
 FACTORY_FIXTURES = '''
 [[core]]
 repo = "tehas-app/tehas-factory"
-works = ">=2.2.0-beta.2, <2.3.0"
 tested = []
 tested-by = "fixtures"
 fixtures = ["v2.2.0-beta.3"]
@@ -49,8 +48,9 @@ reach = ["mcp"]
 '''
 
 
-def core(works: str = ">=2.2.0-beta.4, <2.3.0", tested: str = '["v2.2.0-beta.4"]', extra: str = "") -> str:
-    return f'\n[[core]]\nrepo = "o/r"\nworks = "{works}"\ntested = {tested}\n{extra}'
+def core(works: str | None = ">=2.2.0-beta.4, <2.3.0", tested: str = '["v2.2.0-beta.4"]', extra: str = "") -> str:
+    claim = "" if works is None else f'works = "{works}"\n'
+    return f'\n[[core]]\nrepo = "o/r"\n{claim}tested = {tested}\n{extra}'
 
 
 class Tree:
@@ -74,8 +74,16 @@ class Tree:
 
 
 class Manifest(unittest.TestCase):
-    def test_no_manifest_passes(self) -> None:
-        self.assertEqual(Tree(self, None).faults(), [])
+    def test_no_manifest_passes_when_nothing_is_copied(self) -> None:
+        self.assertEqual(Tree(self, None, source_md=None).faults(), [])
+
+    def test_no_manifest_beside_a_copy_is_named(self) -> None:
+        self.assertEqual(Tree(self, None).faults(), ["compat.toml: not here, and SOURCE.md is"])
+        tree = Tree(self, None, source_md=None)
+        os.makedirs(os.path.join(tree.root, "skills"))
+        self.assertEqual(tree.faults(), ["compat.toml: not here, and skills/ is"])
+        tree.write("SOURCE.md", SOURCE_MD)
+        self.assertEqual(tree.faults(), ["compat.toml: not here, and skills/ and SOURCE.md are"])
 
     def test_the_plans_form_passes(self) -> None:
         self.assertEqual(Tree(self, SOURCE + INDUSTRY + FACTORY_FIXTURES).faults(), [])
@@ -126,10 +134,11 @@ class Tested(unittest.TestCase):
 
     def test_works_with_nothing_tested_claims_too_much(self) -> None:
         self.assertEqual(self.faults(core(tested="[]")), [
-            "compat.toml: core o/r: works '>=2.2.0-beta.4, <2.3.0' claims a range no tested tag supports"])
+            "compat.toml: core o/r: works '>=2.2.0-beta.4, <2.3.0' claims a range no tested tag supports "
+            "(fixtures alone support nothing)"])
 
     def test_no_tested_list_is_named(self) -> None:
-        body = '\n[[core]]\nrepo = "o/r"\nworks = ">=2.2.0, <2.3.0"\nfixtures = ["v2.2.0"]\ntested-by = "fixtures"\n'
+        body = '\n[[core]]\nrepo = "o/r"\nfixtures = ["v2.2.0"]\ntested-by = "fixtures"\n'
         self.assertEqual(self.faults(body), [
             "compat.toml: core o/r: no tested list (an empty one is written tested = [])"])
 
@@ -169,16 +178,42 @@ class Works(unittest.TestCase):
             "compat.toml: core o/r: tested v2.2.0-beta.9 is not in works '>=2.2.0-beta.10, <2.3.0'"])
         self.assertEqual(self.faults(">=2.2.0-beta.4, <2.3.0", tested='["v2.2.0-rc.1", "v2.2.3"]'), [])
 
+    def test_the_next_minors_pre_releases_are_not_on_the_line(self) -> None:
+        self.assertEqual(self.faults(">=2.2.0-beta.4, <2.3.0", tested='["v2.2.0-beta.4", "v2.3.0-beta.1"]'), [
+            "compat.toml: core o/r: tested v2.3.0-beta.1 is not in works '>=2.2.0-beta.4, <2.3.0'"])
+        self.assertIn("compat.toml: core o/r: fixtures v2.3.0-beta.1 is not in works '>=2.2.0-beta.4, <2.3.0'",
+                      Tree(self, SOURCE + core(extra='fixtures = ["v2.3.0-beta.1"]\n')).faults())
+        self.assertEqual(self.faults(">=2.2.0-beta.4, <2.3.0-rc.1", tested='["v2.3.0-beta.1"]'), [
+            "compat.toml: core o/r: works '>=2.2.0-beta.4, <2.3.0-rc.1' reaches past the minor line "
+            "of its tested tags (2.3)"])
+
 
 class Fixtures(unittest.TestCase):
     def faults(self, extra: str, tested: str = "[]") -> list[str]:
         return Tree(self, SOURCE + core(tested=tested, extra=extra)).faults()
 
-    def test_a_fixtures_leg_is_marked_and_supports_works(self) -> None:
-        self.assertEqual(self.faults('tested-by = "fixtures"\nfixtures = ["v2.2.0-beta.4"]\n'), [])
+    def faults_unclaimed(self, extra: str, tested: str = "[]") -> list[str]:
+        return Tree(self, SOURCE + core(works=None, tested=tested, extra=extra)).faults()
+
+    def test_a_fixtures_leg_is_marked_and_supports_no_works(self) -> None:
+        marked = 'tested-by = "fixtures"\nfixtures = ["v2.2.0-beta.4"]\n'
+        self.assertEqual(self.faults_unclaimed(marked), [])
+        self.assertEqual(self.faults(marked), [
+            "compat.toml: core o/r: works '>=2.2.0-beta.4, <2.3.0' claims a range no tested tag supports "
+            "(fixtures alone support nothing)"])
+
+    def test_a_tag_in_both_tested_and_fixtures_is_named(self) -> None:
+        faults = self.faults('tested-by = "fixtures"\nfixtures = ["v2.2.0-beta.4"]\n', tested='["v2.2.0-beta.4"]')
+        self.assertIn("compat.toml: core o/r: v2.2.0-beta.4 stands in both tested and fixtures; "
+                      "a fixtures leg does not move tested", faults)
+
+    def test_a_core_marked_fixtures_lists_no_tested_tag(self) -> None:
+        faults = self.faults('tested-by = "fixtures"\nfixtures = ["v2.2.0-beta.3"]\n', tested='["v2.2.0-beta.4"]')
+        self.assertIn('compat.toml: core o/r: tested-by = "fixtures" and tested lists v2.2.0-beta.4; '
+                      "a fixtures leg does not move tested", faults)
 
     def test_fixtures_tags_without_the_mark_are_named(self) -> None:
-        self.assertEqual(self.faults('fixtures = ["v2.2.0-beta.4"]\n'), [
+        self.assertEqual(self.faults_unclaimed('fixtures = ["v2.2.0-beta.4"]\n'), [
             'compat.toml: core o/r: fixtures tags, and tested-by is not "fixtures"'])
 
     def test_the_mark_without_fixtures_tags_is_named(self) -> None:
@@ -203,6 +238,15 @@ class Main(unittest.TestCase):
         code, out = self.run_main("--root", tree.root, "--matrix")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), [{"repo": "tehas-app/tehas-industry", "tag": "v2.2.0-beta.4"}])
+
+    def test_the_matrix_leaves_out_a_tag_outside_works(self) -> None:
+        tree = Tree(self, SOURCE + core(tested='["v2.2.0-beta.4", "v2.3.0-beta.1"]'))
+        code, out = self.run_main("--root", tree.root, "--matrix")
+        self.assertEqual(code, 1)
+        self.assertNotIn("[{", out)
+        doc = check_compat.load(tree.root)
+        assert isinstance(doc, dict)
+        self.assertEqual(check_compat.matrix(doc), [{"repo": "o/r", "tag": "v2.2.0-beta.4"}])
 
     def test_notes_must_say_a_core_was_tested_only_on_fixtures(self) -> None:
         tree = Tree(self, SOURCE + INDUSTRY + FACTORY_FIXTURES)

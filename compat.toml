@@ -4,7 +4,8 @@
 # `tested` lists the core releases the `compat` job ran green, by tag; the
 # job is a matrix over them. A leg that ran only on fixtures goes in
 # `fixtures`, with `tested-by = "fixtures"`, and does not move `tested`.
-# `works` is a SemVer range on the minor line of `tested`, never wider.
+# `works` is a SemVer range on the minor line of `tested`, never wider;
+# a core with no tag in `tested` claims no `works`.
 schema = 1
 
 [source]                       # where the skills came from (SOURCE.md)

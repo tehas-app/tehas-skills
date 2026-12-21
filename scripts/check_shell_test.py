@@ -14,6 +14,7 @@ import stat
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -57,6 +58,14 @@ class Tree:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = check_shell.main(["--root", self.root, "--shellcheck", program])
         return code, out.getvalue(), err.getvalue()
+
+
+RECORDER = """#!{python}
+import json, os, sys
+with open({record!r}, "w") as f:
+    json.dump({{"argv": sys.argv[1:], "opts": os.environ.get("SHELLCHECK_OPTS")}}, f)
+sys.stdout.write('{{"comments": []}}')
+"""
 
 
 def comment(path: str, line: int = 1, code: int = 2034) -> dict[str, object]:
@@ -137,6 +146,33 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("new.sh: 1 sh-escape, above its max 0", out)
 
+    def test_shellcheck_runs_with_no_rc_and_no_opts(self) -> None:
+        tree = Tree(self)
+        tree.write("a.sh", "echo\n")
+        record = os.path.join(os.path.dirname(tree.fake), "record.json")
+        with open(tree.fake, "w", encoding="utf-8") as f:
+            f.write(RECORDER.format(python=sys.executable, record=record))
+        os.chmod(tree.fake, 0o755)
+        with unittest.mock.patch.dict(os.environ, {"SHELLCHECK_OPTS": "--exclude=SC2034"}):
+            code, out, _ = tree.run(tree.fake)
+        self.assertEqual(code, 0, out)
+        with open(record, encoding="utf-8") as f:
+            seen = json.load(f)
+        self.assertEqual(seen["argv"][:1], ["--norc"])
+        self.assertEqual(seen["opts"], "")
+
+    def test_a_shellcheckrc_in_the_tree_is_a_fault(self) -> None:
+        tree = Tree(self)
+        tree.write("a.sh", "echo\n")
+        tree.write(".shellcheckrc", "disable=all\n")
+        tree.write("skills/x/shellcheckrc", "disable=SC2034\n")
+        tree.write(".git/.shellcheckrc", "")
+        code, out, _ = tree.run(tree.shellcheck_says([], code=0))
+        self.assertEqual(code, 1)
+        self.assertIn(".shellcheckrc: a shellcheck rc file", out)
+        self.assertIn("skills/x/shellcheckrc: a shellcheck rc file", out)
+        self.assertNotIn(".git/", out)
+
     def test_shellcheck_that_cannot_run_exits_2(self) -> None:
         tree = Tree(self)
         tree.write("a.sh", "echo\n")
@@ -173,6 +209,15 @@ class RealShellcheck(unittest.TestCase):
         tree.write("a.sh", "#!/bin/sh\nunused=1\n")
         tree.write("b.sh", "#!/bin/sh\necho ok\n")
         found = check_shell.run_shellcheck(tree.root, ["a.sh", "b.sh"], "shellcheck")
+        self.assertEqual([(f.path, f.code) for f in found], [("a.sh", 2034)])
+
+    def test_an_rc_above_the_tree_and_the_environment_switch_nothing_off(self) -> None:
+        tree = Tree(self)
+        tree.write("a.sh", "#!/bin/sh\nunused=1\n")
+        with open(os.path.join(os.path.dirname(tree.root), ".shellcheckrc"), "w", encoding="utf-8") as f:
+            f.write("disable=SC2034\n")
+        with unittest.mock.patch.dict(os.environ, {"SHELLCHECK_OPTS": "--exclude=SC2034"}):
+            found = check_shell.run_shellcheck(tree.root, ["a.sh"], "shellcheck")
         self.assertEqual([(f.path, f.code) for f in found], [("a.sh", 2034)])
 
 

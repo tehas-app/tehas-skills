@@ -15,6 +15,11 @@ for each file:
   (std5 coding standard R12);
 - `sh-escape`: the lines that switch a check off, `# shellcheck disable`.
 
+shellcheck runs with `--norc` and an empty `SHELLCHECK_OPTS`, so neither
+a `.shellcheckrc` nor the environment can switch a check off beside the
+sh-escape count; and a `.shellcheckrc` or `shellcheckrc` anywhere in the
+tree is a fault of its own, named.
+
 `scripts/shellcheck.max` and `scripts/sh-escape.max` give each count's
 maximum by file, one `path count` line each, `#` starting a comment. A file
 they do not list has a maximum of 0, so new code is clean from its first
@@ -40,6 +45,7 @@ from dataclasses import dataclass
 SHELLS = ("sh", "bash", "dash", "ksh")
 ESCAPE = re.compile(r"#\s*shellcheck\s+disable")
 MAX_FILES = {"shellcheck": "scripts/shellcheck.max", "sh-escape": "scripts/sh-escape.max"}
+RC_NAMES = (".shellcheckrc", "shellcheckrc")
 
 
 class Unreadable(Exception):
@@ -91,6 +97,17 @@ def shell_files(root: str) -> list[str]:
     return sorted(found)
 
 
+def rc_files(root: str) -> list[str]:
+    """Every shellcheck rc file under root, sorted, relative with `/`."""
+    found: list[str] = []
+    for here, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != ".git")
+        for name in list(files) + list(dirs):
+            if name in RC_NAMES:
+                found.append(os.path.relpath(os.path.join(here, name), root).replace(os.sep, "/"))
+    return sorted(found)
+
+
 def parse_max(text: str, where: str) -> dict[str, int]:
     """The `path count` lines of a maximum file."""
     out: dict[str, int] = {}
@@ -134,7 +151,8 @@ def run_shellcheck(root: str, files: list[str], program: str) -> list[Finding]:
     if not files:
         return []
     try:
-        done = subprocess.run([program, "-f", "json1", "--", *files], cwd=root,
+        done = subprocess.run([program, "--norc", "-f", "json1", "--", *files], cwd=root,
+                              env={**os.environ, "SHELLCHECK_OPTS": ""},
                               capture_output=True, text=True, check=False)
     except OSError as e:
         raise Unreadable(f"shellcheck: cannot run {program}: {e}") from e
@@ -177,7 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     for path in files:
         with open(os.path.join(a.root, path), encoding="utf-8", errors="replace") as f:
             counts["sh-escape"][path] = escapes(f.read())
-    faults: list[str] = []
+    faults = [f"{rc}: a shellcheck rc file; checks are switched off only by a counted "
+              "`# shellcheck disable` line" for rc in rc_files(a.root)]
     for name in MAX_FILES:
         bad, notes = judge(name, counts[name], maxima[name], files)
         faults.extend(bad)

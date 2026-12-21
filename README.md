@@ -16,10 +16,12 @@ The millwright's own tests run with a released `industry-millwright`:
 scripts/test-skills.sh path/to/industry-millwright
 ```
 
-## How an industry gets them
+## How an industry will get them
 
-Each tehas-industry release names a tested tehas-skills tag as its
-default. An operator can pin another tag in `industry.toml`:
+Planned, not built yet (tehas-app/tehas-industry#3149): each
+tehas-industry release will name a tested tehas-skills tag as its
+default, and an operator will be able to pin another tag in
+`industry.toml`:
 
 ```toml
 [[skills]]
@@ -28,7 +30,8 @@ ref = "v1.0.0"
 path = "skills"
 ```
 
-`industry host upgrade` installs the pinned tag.
+`industry host upgrade` will install the pinned tag. Until then an
+industry runs the skills it ships in its own package.
 
 ## Which cores a release works with
 

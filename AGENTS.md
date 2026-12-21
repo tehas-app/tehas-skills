@@ -85,6 +85,30 @@ python3 scripts/check_compat.py
 The millwright's own tests run with a released `industry-millwright`:
 `scripts/test-skills.sh <industry-millwright>`.
 
+## The `compat` job
+
+CI's `compat` job runs one leg for each tag in a `tested` list of
+`compat.toml`: `scripts/compat-leg.sh <repo> <tag> <work dir>`, the same
+on a person's machine (it needs curl, minisign and Python 3.11).
+`scripts/fetch-core.sh` downloads the core's public release and checks
+its `.sha256`, and its `.minisig` against the key in
+`scripts/core-keys.txt`, which must be the key the core publishes at that
+tag. The industry leg runs the millwright's tests with the released
+`industry-millwright`; the factory leg starts the release's own MCP
+server on the loopback with the fixture store in
+`scripts/fixtures/factory-store` and runs the adapter's read verbs over
+MCP (`scripts/compat-factory.sh`).
+
+## Releases
+
+A tag `vX.Y.Z`, `vX.Y.Z-alpha.N`, `-beta.N` or `-rc.N` starts
+`.github/workflows/release.yml`: the checks and the compat legs again,
+then, once the `release` environment is approved, a GitHub release with
+`tehas-skills-<tag>.tar.gz` (`scripts/release-tarball.sh`), its
+`.sha256` and `compat.toml`. A tag with a hyphen is a pre-release. The
+notes are `notes/<tag>.md` in the tagged commit, and say which cores were
+tested only on fixtures, if any. A pre-alpha tag starts no release.
+
 ## Hard rules
 
 1. **`skills/` is a copy.** Its files are tehas-industry's, byte for

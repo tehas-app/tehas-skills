@@ -204,6 +204,23 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), [{"repo": "tehas-app/tehas-industry", "tag": "v2.2.0-beta.4"}])
 
+    def test_notes_must_say_a_core_was_tested_only_on_fixtures(self) -> None:
+        tree = Tree(self, SOURCE + INDUSTRY + FACTORY_FIXTURES)
+        tree.write("notes.md", "tehas-skills v1.0.0-alpha.1\n\nTested with tehas-app/tehas-factory.\n")
+        notes = os.path.join(tree.root, "notes.md")
+        code, out = self.run_main("--root", tree.root, "--notes", notes)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{notes}: does not say that tehas-app/tehas-factory was tested only on fixtures", out)
+        tree.write("notes.md", "tehas-app/tehas-factory v2.2.0-beta.3 ran on fixtures only.\n")
+        self.assertEqual(self.run_main("--root", tree.root, "--notes", notes)[0], 0)
+
+    def test_notes_need_no_word_when_no_core_is_on_fixtures(self) -> None:
+        tree = Tree(self, SOURCE + INDUSTRY)
+        tree.write("notes.md", "tehas-skills v1.0.0-alpha.1\n")
+        notes = os.path.join(tree.root, "notes.md")
+        self.assertEqual(self.run_main("--root", tree.root, "--notes", notes)[0], 0)
+        self.assertEqual(self.run_main("--root", tree.root, "--notes", notes + ".gone")[0], 1)
+
     def test_exit_1_with_the_faults(self) -> None:
         tree = Tree(self, "schema = 2\n")
         code, out = self.run_main("--root", tree.root)

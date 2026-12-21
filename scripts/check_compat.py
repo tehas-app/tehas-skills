@@ -43,7 +43,9 @@ The rules, each fault named:
 - `needs` and `reach` are lists of names; `reach` holds `mcp` or `ssh`.
 
 With --matrix it prints, instead, the `tested` tags as JSON for the
-`compat` job: `[{"repo": ..., "tag": ...}, ...]`.
+`compat` job: `[{"repo": ..., "tag": ...}, ...]`. With --notes FILE it
+checks too that the release notes in FILE say so of each core tested
+only on fixtures: a line names its repo and the word `fixtures`.
 
 Exit status: 0 when compat.toml keeps the rules (or is not here), 1
 otherwise.
@@ -291,12 +293,37 @@ def matrix(doc: dict[str, object]) -> list[dict[str, str]]:
     return out
 
 
+def notes_faults(doc: dict[str, object], text: str, where: str) -> list[str]:
+    """The release notes say which cores were tested only on fixtures:
+    each such core's repo and the word `fixtures` stand on one line."""
+    faults: list[str] = []
+    lines = text.split("\n")
+    cores = doc.get("core")
+    for core in cores if isinstance(cores, list) else []:
+        if not isinstance(core, dict) or core.get("tested-by") != "fixtures":
+            continue
+        repo = str(core.get("repo"))
+        if not any(repo in line and "fixtures" in line for line in lines):
+            faults.append(f"{where}: does not say that {repo} was tested only on fixtures "
+                          f"(a line naming {repo} and `fixtures`)")
+    return faults
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--root", default=".", help="the repository's root (default: here)")
     ap.add_argument("--matrix", action="store_true", help="print the tested tags as JSON for the compat job")
+    ap.add_argument("--notes", metavar="FILE",
+                    help="also check that the release notes in FILE name each core tested only on fixtures")
     a = ap.parse_args(argv)
     faults = check(a.root)
+    if not faults and a.notes:
+        doc = load(a.root) if os.path.isfile(os.path.join(a.root, MANIFEST)) else {}
+        try:
+            with open(a.notes, encoding="utf-8") as f:
+                faults = notes_faults(doc if isinstance(doc, dict) else {}, f.read(), a.notes)
+        except OSError as e:
+            faults = [f"{a.notes}: cannot be read: {e.strerror}"]
     for fault in faults:
         print(fault)
     if faults:

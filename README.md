@@ -30,7 +30,7 @@ ref = "v1.0.0"
 path = "skills"
 ```
 
-`industry host upgrade` will install the pinned tag. Until then an
+`industry upgrade` will install the pinned tag. Until then an
 industry runs the skills it ships in its own package.
 
 ## Which cores a release works with
@@ -54,7 +54,7 @@ public release, checks its sha256 and its minisign signature against the
 key the core publishes, and then runs the millwright's tests with the
 released tehas-industry, or the adapter's read verbs over MCP against the
 released tehas-factory's own MCP server on a fixture store. In 2.3,
-`industry host upgrade` will refuse a pin that does not match the
+`industry upgrade` will refuse a pin that does not match the
 installed core.
 
 ## Releases

@@ -1,5 +1,5 @@
 # Which tehas cores this tehas-skills release works with. Read by
-# `industry host upgrade` in 2.3, and checked by scripts/check_compat.py.
+# `industry upgrade` in 2.3, and checked by scripts/check_compat.py.
 #
 # `tested` lists the core releases the `compat` job ran green, by tag; the
 # job is a matrix over them. A leg that ran only on fixtures goes in
